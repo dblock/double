@@ -1,0 +1,87 @@
+name: Release Rehearsal
+
+# Temporary. Runs release preparation against a local bare remote, so nothing can be pushed or published.
+on:
+  push:
+    branches: [dblock/release-rehearsal]
+
+permissions:
+  contents: read
+
+env:
+  TOOL_REF: 7fdf7d33c623a229cc43ecf8bdc06c34ee92fb42
+
+jobs:
+  rehearse:
+    name: Prepare (${{ matrix.entry.case }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        entry:
+          - { case: passing }
+          - { case: failing }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check Out the Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Replace the Remote With a Local Bare Repository
+        run: |
+          git config user.name "release rehearsal"
+          git config user.email "rehearsal@example.invalid"
+          git remote remove origin
+          git init --quiet --bare --initial-branch main "$RUNNER_TEMP/remote.git"
+          git remote add origin "$RUNNER_TEMP/remote.git"
+          git switch --quiet --create main
+          if [[ "${{ matrix.entry.case }}" == failing ]]; then
+            printf '\nfn  rehearsal_formatting_error() {}\n' >> xtask/src/main.rs
+            git commit --quiet --all --message "Break formatting for the rehearsal"
+          fi
+          git push --quiet --set-upstream origin main
+          git remote --verbose
+
+      - name: Install the Toolchain and the Validation Prerequisites
+        run: |
+          rustup toolchain install
+          cargo fetch --locked
+          npm ci --prefix portal --ignore-scripts --no-audit --no-fund --no-update-notifier
+          cargo install cargo-deny --version 0.22.3 --locked
+          cargo deny fetch db
+
+      - name: Build the Release Tool
+        run: |
+          git clone --quiet https://github.com/dblock/rust-crate-release.git "$RUNNER_TEMP/tool"
+          git -C "$RUNNER_TEMP/tool" checkout --quiet "$TOOL_REF"
+          git -C "$RUNNER_TEMP/tool" rev-parse HEAD
+          cargo build --locked --manifest-path "$RUNNER_TEMP/tool/Cargo.toml" --bin rcr
+
+      - name: Prepare the Release
+        run: |
+          before=$(git rev-parse HEAD)
+          status=0
+          "$RUNNER_TEMP/tool/target/debug/rcr" prepare || status=$?
+          echo "rcr prepare exit status: $status"
+          echo "HEAD before: $before"
+          echo "HEAD after:  $(git rev-parse HEAD)"
+          git log --format='%h %s' -3
+          echo "local tags: $(git tag --list 'v*' | tr '\n' ' ')"
+          echo "remote tags: $(git ls-remote --tags origin | wc -l)"
+          echo "remote main: $(git ls-remote origin refs/heads/main | cut -c1-40)"
+          grep -n '^version' crates/azure-double/Cargo.toml
+          sed -n '/^## \[/{p;q;}' CHANGELOG.md
+          if [[ "${{ matrix.entry.case }}" == passing ]]; then
+            [[ $status == 0 ]]
+            [[ -n "$(git tag --list 'v*')" ]]
+          else
+            [[ $status != 0 ]]
+            [[ -z "$(git tag --list 'v*')" ]]
+            [[ "$(git rev-parse HEAD)" == "$before" ]]
+          fi
+          [[ "$(git ls-remote --tags origin | wc -l)" -eq 0 ]]
+          [[ "$(git ls-remote origin refs/heads/main | cut -c1-40)" == "$before" ]]
