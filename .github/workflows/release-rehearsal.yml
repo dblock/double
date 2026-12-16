@@ -65,7 +65,8 @@ jobs:
         run: |
           before=$(git rev-parse HEAD)
           status=0
-          "$RUNNER_TEMP/tool/target/debug/rcr" prepare || status=$?
+          # Outside its dispatch guard the tool prepares as it does on a maintainer's machine.
+          env --unset=GITHUB_ACTIONS "$RUNNER_TEMP/tool/target/debug/rcr" prepare 2>&1 | tee "$RUNNER_TEMP/prepare.log" || status=$?
           echo "rcr prepare exit status: $status"
           echo "HEAD before: $before"
           echo "HEAD after:  $(git rev-parse HEAD)"
@@ -75,11 +76,14 @@ jobs:
           echo "remote main: $(git ls-remote origin refs/heads/main | cut -c1-40)"
           grep -n '^version' crates/azure-double/Cargo.toml
           sed -n '/^## \[/{p;q;}' CHANGELOG.md
+          grep -E "^(ok|FAILED) " "$RUNNER_TEMP/prepare.log" || true
           if [[ "${{ matrix.entry.case }}" == passing ]]; then
             [[ $status == 0 ]]
+            grep -q "^ok fmt" "$RUNNER_TEMP/prepare.log"
             [[ -n "$(git tag --list 'v*')" ]]
           else
             [[ $status != 0 ]]
+            grep -q "^FAILED fmt" "$RUNNER_TEMP/prepare.log"
             [[ -z "$(git tag --list 'v*')" ]]
             [[ "$(git rev-parse HEAD)" == "$before" ]]
           fi
