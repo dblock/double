@@ -1,0 +1,250 @@
+name: Release Rehearsal With Assets
+
+# Temporary. Builds the macOS and Windows archives as the release workflow does, then runs release
+# preparation against a local bare remote, so nothing can be pushed or published.
+on:
+  push:
+    branches: [dblock/release-rehearsal-assets]
+
+permissions:
+  contents: read
+
+env:
+  TOOL_REF: 9b2691c4af26db2fdb3b1a9cea0fb2a6507adeab
+  IMAGE: mcr.microsoft.com/azurelinux/core@sha256:a240a9f782f535099cbf4d60d0e5876914c225d17d5953928cd0b32e826644d5
+
+jobs:
+  binaries:
+    name: Build ${{ matrix.entry.target }}
+    runs-on: ${{ matrix.entry.os }}
+    strategy:
+      matrix:
+        entry:
+          - { os: windows-2025, target: x86_64-pc-windows-msvc, executable: azure-double.exe }
+    steps:
+      - name: Check Out the Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set Up Rust
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: '1.100.1'
+          targets: ${{ matrix.entry.target }}
+      - name: Build the Archive
+        shell: bash
+        env:
+          TARGET: ${{ matrix.entry.target }}
+        run: cargo xtask package --target "$TARGET" --out-dir "$RUNNER_TEMP/binaries"
+      - name: Run the Executable
+        shell: bash
+        env:
+          TARGET: ${{ matrix.entry.target }}
+          EXECUTABLE: ${{ matrix.entry.executable }}
+        run: |
+          version=$(cargo metadata --format-version 1 --no-deps --locked | jq -r '.packages[] | select(.name == "azure-double") | .version')
+          cd "$RUNNER_TEMP"
+          # A relative path, because GNU tar in Git Bash reads D:\... as a remote host.
+          tar -xzf "binaries/azure-double-$version-$TARGET.tar.gz"
+          executable="$RUNNER_TEMP/azure-double-$version-$TARGET/bin/$EXECUTABLE"
+          test "$("$executable" --version)" = "azure-double $version"
+          "$executable" --help > /dev/null
+          "$executable" start --output json > "$RUNNER_TEMP/start.json" &
+          started=$!
+          for _ in $(seq 60); do
+            grep -q '"ready":true' "$RUNNER_TEMP/start.json" && break
+            sleep 1
+          done
+          kill "$started"
+          grep '"ready":true' "$RUNNER_TEMP/start.json"
+      - name: Upload the Archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-${{ matrix.entry.target }}
+          path: ${{ runner.temp }}/binaries/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  # GitHub assigned no macOS arm64 runner in four attempts, so this rehearsal takes the macOS archive
+  # that `cargo xtask package --target aarch64-apple-darwin` built from this source on a developer Mac.
+  mac-archive:
+    name: Upload the macOS Archive Built on a Developer Mac
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check Out the Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Upload the Archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-aarch64-apple-darwin
+          path: rehearsal/azure-double-0.2.0-aarch64-apple-darwin.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  rehearse:
+    name: Prepare 0.2.0 With Assets
+    needs: [binaries, mac-archive]
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check Out the Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the Windows and macOS Archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/binaries
+
+      - name: Replace the Remote With a Local Bare Repository
+        run: |
+          ls -l "$RUNNER_TEMP/binaries"
+          git config user.name "release rehearsal"
+          git config user.email "rehearsal@example.invalid"
+          git remote remove origin
+          git init --quiet --bare --initial-branch main "$RUNNER_TEMP/remote.git"
+          git remote add origin "$RUNNER_TEMP/remote.git"
+          git switch --quiet --create main
+          # The local remote is not a GitHub URL, so name the repository for the tool.
+          printf 'github-repository = "dblock/double"\n' >> rcr.toml
+          # The tool runs here outside its Actions mode, so include the archives as a release on Actions does.
+          sed -i 's/if \[ \\"${GITHUB_ACTIONS:-}\\" = true \]; then/if true; then/' rcr.toml
+          grep -c 'if true; then' rcr.toml
+          git rm --quiet .github/workflows/release-rehearsal-assets.yml
+          git commit --quiet --all --message "Set up the rehearsal"
+          git push --quiet --set-upstream origin main
+
+      - name: Install the Toolchain and the Validation Prerequisites
+        run: |
+          rustup toolchain install
+          cargo fetch --locked
+          npm ci --prefix portal --ignore-scripts --no-audit --no-fund --no-update-notifier
+          cargo install cargo-deny --version 0.22.3 --locked
+          cargo deny fetch db
+
+      - name: Build the Release Tool
+        run: |
+          git clone --quiet https://github.com/dblock/rust-crate-release.git "$RUNNER_TEMP/tool"
+          git -C "$RUNNER_TEMP/tool" checkout --quiet "$TOOL_REF"
+          cargo build --locked --manifest-path "$RUNNER_TEMP/tool/Cargo.toml" --bin rcr
+
+      - name: Prepare the Release
+        run: |
+          before=$(git rev-parse HEAD)
+          status=0
+          # Outside its dispatch guard the tool prepares as it does on a maintainer's machine.
+          env --unset=GITHUB_ACTIONS "$RUNNER_TEMP/tool/target/debug/rcr" prepare 2>&1 | tee "$RUNNER_TEMP/prepare.log" || status=$?
+          echo "rcr prepare exit status: $status"
+          git log --format='%h %s' -3
+          echo "local tags: $(git tag --list 'v*' | tr '\n' ' ')"
+          echo "remote tags: $(git ls-remote --tags origin | wc -l)"
+          [[ $status == 0 ]]
+          [[ "$(git ls-remote --tags origin | wc -l)" -eq 0 ]]
+          [[ "$(git ls-remote origin refs/heads/main | cut -c1-40)" == "$before" ]]
+
+      - name: Show the Release Commit
+        run: |
+          git show --stat --format='%h %s' HEAD
+          echo "changed since the dispatched commit $GITHUB_SHA:"
+          git diff --name-only "$GITHUB_SHA" HEAD
+          sed -n '/^## \[/{p;q;}' CHANGELOG.md
+          echo "0.1.0 left in the README, CLI guide, and getting-started guide:"
+          grep -c -F '0.1.0' README.md docs/cli.md docs/getting-started.md || true
+          mkdir "$RUNNER_TEMP/readme"
+          cp README.md "$RUNNER_TEMP/readme/"
+
+      - name: Show the Retained Release Files
+        run: |
+          dir=$(dirname "$(find "$(git rev-parse --git-common-dir)/rcr" -name 'SHA256SUMS' -type f | head -1)")
+          ls -l "$dir"
+          cat "$dir/SHA256SUMS"
+          cat "$dir"/*.assets.json
+          echo "dir=$dir" >> "$GITHUB_ENV"
+
+      - name: Run the README's Linux Steps on Azure Linux 4
+        run: |
+          podman run --rm --network none --volume "$dir:/release:ro" "$IMAGE" bash -c '
+            set -euo pipefail
+            # The core image has no useradd, so write the account entries as the artifact check does.
+            echo "dev:x:1000:1000::/home/dev:/bin/bash" >> /etc/passwd
+            echo "dev:x:1000:" >> /etc/group
+            mkdir -p /home/dev/.local/bin
+            cp /etc/skel/.bash* /home/dev/ 2>/dev/null || true
+            cp /release/azure-double-0.2.0-x86_64-unknown-linux-gnu-install.sh /release/SHA256SUMS /home/dev/
+            chown -R 1000:1000 /home/dev
+            su - dev -c "sha256sum --check --ignore-missing SHA256SUMS && sh azure-double-0.2.0-x86_64-unknown-linux-gnu-install.sh && azure-double --version"
+          '
+
+      - name: Set the Next Development Version in the Guides
+        run: |
+          RCR_NEXT_VERSION=0.2.1 cargo xtask doc-version development
+          git diff --stat
+
+      - name: Upload the Release Files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: ${{ env.dir }}
+
+      - name: Upload the Prepared README
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-readme
+          path: ${{ runner.temp }}/readme/README.md
+
+  readme:
+    name: README Steps on ${{ matrix.entry.section }}
+    needs: rehearse
+    runs-on: ${{ matrix.entry.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        entry:
+          - { os: windows-2025, section: Windows, language: powershell }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download the Release Files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+      - name: Extract the README's Steps Without the Downloads
+        env:
+          SECTION: ${{ matrix.entry.section }}
+          LANGUAGE: ${{ matrix.entry.language }}
+        run: |
+          cd "$RUNNER_TEMP/release"
+          ls -l
+          awk -v heading="### $SECTION" '$0 == heading { p = 1; next } /^##/ { p = 0 } p' README.md \
+            | awk -v language="$LANGUAGE" '$0 ~ "^ *```" language "$" { c = 1; next } /^ *```$/ { c = 0 } c' \
+            | sed 's/^   //' | grep -v '^curl' > steps.txt
+          cat steps.txt
+      - name: Run the macOS Steps
+        if: matrix.entry.section == 'macOS'
+        run: |
+          cd "$RUNNER_TEMP/release"
+          bash -euo pipefail steps.txt
+          command -v azure-double
+          azure-double --version
+      - name: Run the Windows Steps
+        if: matrix.entry.section == 'Windows'
+        shell: pwsh
+        run: |
+          Set-Location "$env:RUNNER_TEMP/release"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ErrorActionPreference = 'Stop'
+          Copy-Item steps.txt steps.ps1
+          . ./steps.ps1
+          (Get-Command azure-double).Source
+          azure-double --version
