@@ -152,6 +152,10 @@ The workflow can only read the repository contents. Each action it uses is pinne
 
 [Dependabot](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference) checks weekly for new versions of the workflow's actions and of the crates the workspace depends on, as set in [.github/dependabot.yml](.github/dependabot.yml). It proposes a version update only after that version has been public for 7 days, which gives others time to find and report a compromised release. Security updates don't wait. Action updates arrive together in one pull request, and each crate update arrives in its own. Action updates keep each action pinned to a full commit SHA with the version tag in a comment, as GitHub's [supported ecosystems page](https://docs.github.com/en/code-security/reference/supply-chain-security/supported-ecosystems-and-repositories#github-actions) describes.
 
+## Releases
+
+Maintainers use the [release workflow](docs/releases.md) to validate the source, update the version and changelog, and create a Git tag and GitHub Release.
+
 ## Submitting a pull request
 
 1. Fork the repository and create a branch for your change.

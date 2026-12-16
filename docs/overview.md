@@ -62,6 +62,7 @@ The [design principles](design/principles.md) decide Azure Double's design, the 
 | [Changelog](../CHANGELOG.md) | The notable changes in each release, with the pull request and contributor for each entry |
 | [Dependency policy](dependency-policy.md) | The rules every dependency meets, how `cargo xtask deny` checks them, and its output |
 | [Development tasks](xtask.md) | The `cargo xtask` tasks, with their output, including `cargo xtask ci`, the standard CI suite |
+| [Releases](releases.md) | Release access, version preparation, the manual GitHub-only release workflow, and failure recovery |
 | [Continuous integration](../CONTRIBUTING.md#continuous-integration) | How the CI workflow prepares a container and runs `cargo xtask ci` with external networking disabled |
 | [Dev container](../CONTRIBUTING.md#use-the-dev-container) | How to build the Azure Linux 4 dev container with Podman, open it in Visual Studio Code, and run `cargo xtask ci` in it with the network off |
 | [Hermetic runs](hermetic-runs.md) | How `cargo xtask run` isolates resources, and how the isolated workspace and concurrent engine-host checks run |

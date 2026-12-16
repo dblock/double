@@ -1,0 +1,3 @@
+publication = "github"
+manifest = "crates/azure-double/Cargo.toml"
+validation = [["cargo", "xtask", "ci"]]

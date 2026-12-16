@@ -1,0 +1,23 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    if: github.repository == 'Azure/double' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    uses: dblock/rust-crate-release/.github/workflows/release.yml@66f8abef1b8e7178deed51f69c30b8c4cf6e0858 # v0.1.2 + GitHub-only releases
+    with:
+      tool-ref: 66f8abef1b8e7178deed51f69c30b8c4cf6e0858
+      toolchain: '1.100.1'
+      setup-command: >-
+        ["bash", "-euo", "pipefail", "-c",
+        "cargo fetch --locked;
+        npm ci --prefix portal --ignore-scripts --no-audit --no-fund --no-update-notifier;
+        cargo install cargo-deny --version 0.22.3 --locked;
+        cargo deny fetch db"]
