@@ -22,42 +22,102 @@ The name comes from *test doubles*: substitutes for a dependency during testing.
 
 ## Installation
 
-Azure Double has no published release. Build and install it from its source code on [Azure Linux](https://learn.microsoft.com/en-us/azure/azure-linux/intro-azure-linux) 4 with an x86-64 processor. On another Linux distribution, install the same packages with its package manager. On Windows, build in the [Azure Linux 4 dev container](CONTRIBUTING.md#use-the-dev-container).
+Each [release of Azure Double](https://github.com/Azure/double/releases) has files for Linux on x86-64, macOS on Apple silicon, and Windows on x64. The steps below install azure-double 0.1.0, described in its [release notes](https://github.com/Azure/double/releases/tag/v0.1.0).
 
-1. Install Git, the C compiler and linker that Rust uses, and curl. Then install [rustup](https://rustup.rs/), which installs Rust, and put its commands on the `PATH` of this terminal:
+### Linux
+
+These steps use [Azure Linux](https://learn.microsoft.com/en-us/azure/azure-linux/intro-azure-linux) 4. They work the same on other Linux distributions that have `curl` and `sha256sum`.
+
+1. Download the installer and the checksums, then check the installer:
 
    ```bash
-   sudo tdnf install -y git gcc curl
-   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-   . "$HOME/.cargo/env"
+   curl -fsSLO https://github.com/Azure/double/releases/download/v0.1.0/azure-double-0.1.0-x86_64-unknown-linux-gnu-install.sh
+   curl -fsSLO https://github.com/Azure/double/releases/download/v0.1.0/SHA256SUMS
+   sha256sum --check --ignore-missing SHA256SUMS
    ```
 
-2. Get the source code and go to its folder:
-
-   ```bash
-   git clone https://github.com/Azure/double.git "$HOME/double"
-   cd ~/double
+   ```console
+   azure-double-0.1.0-x86_64-unknown-linux-gnu-install.sh: OK
    ```
 
-3. Build the installer. The first run installs the Rust version that the repository asks for and downloads the libraries:
+2. Run the installer. It copies `azure-double` to `~/.local/bin`:
 
    ```bash
-   cargo xtask package
-   ```
-
-4. Run the installer. It copies `azure-double` to `~/.local/bin`:
-
-   ```bash
-   sh target/package/azure-double-0.1.0-x86_64-unknown-linux-gnu-install.sh
+   sh azure-double-0.1.0-x86_64-unknown-linux-gnu-install.sh
    ```
 
    ```console
    Installed azure-double 0.1.0 in /home/dev/.local/bin/azure-double.
    ```
 
-   The installer installs only into a folder that is on `PATH`. If it says that `~/.local/bin` is not on `PATH` and that nothing was installed, add that folder to `PATH` and run the installer again.
+   The installer installs only into a folder that is on `PATH`. If it says that `~/.local/bin` is not on `PATH` and that nothing was installed, add that folder to `PATH` and run the installer again. Run as root, it installs into `/usr/local/bin` instead.
 
-[Get started](docs/getting-started.md) explains each step and shows what each command prints.
+### macOS
+
+1. Download the archive and the checksums, then check the archive:
+
+   ```bash
+   curl -fsSLO https://github.com/Azure/double/releases/download/v0.1.0/azure-double-0.1.0-aarch64-apple-darwin.tar.gz
+   curl -fsSLO https://github.com/Azure/double/releases/download/v0.1.0/SHA256SUMS
+   shasum -a 256 --check --ignore-missing SHA256SUMS
+   ```
+
+   ```console
+   azure-double-0.1.0-aarch64-apple-darwin.tar.gz: OK
+   ```
+
+2. Unpack the archive and copy `azure-double` to `/usr/local/bin`, which is on `PATH`:
+
+   ```bash
+   tar -xzf azure-double-0.1.0-aarch64-apple-darwin.tar.gz
+   sudo mkdir -p /usr/local/bin
+   sudo cp azure-double-0.1.0-aarch64-apple-darwin/bin/azure-double /usr/local/bin/
+   ```
+
+   Download with `curl` as shown. macOS blocks an executable that a browser downloaded.
+
+### Windows
+
+These steps use PowerShell 7.
+
+1. Download the archive and the checksums, then check the archive:
+
+   ```powershell
+   curl.exe -fsSLO https://github.com/Azure/double/releases/download/v0.1.0/azure-double-0.1.0-x86_64-pc-windows-msvc.tar.gz
+   curl.exe -fsSLO https://github.com/Azure/double/releases/download/v0.1.0/SHA256SUMS
+   $file = 'azure-double-0.1.0-x86_64-pc-windows-msvc.tar.gz'
+   $expected = (Select-String -Path SHA256SUMS -Pattern "  $file" -SimpleMatch).Line.Split(' ')[0]
+   if ((Get-FileHash $file).Hash -eq $expected) { "${file}: OK" } else { throw "$file does not match SHA256SUMS." }
+   ```
+
+   ```console
+   azure-double-0.1.0-x86_64-pc-windows-msvc.tar.gz: OK
+   ```
+
+2. Unpack the archive, copy `azure-double.exe` to a folder of your own, and add that folder to `PATH`:
+
+   ```powershell
+   tar -xzf $file
+   $folder = "$env:LOCALAPPDATA\Programs\azure-double"
+   New-Item -ItemType Directory -Force $folder | Out-Null
+   Copy-Item azure-double-0.1.0-x86_64-pc-windows-msvc\bin\azure-double.exe $folder
+   [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ";$folder", 'User')
+   $env:Path += ";$folder"
+   ```
+
+### Check the install
+
+Print the version:
+
+```bash
+azure-double --version
+```
+
+```console
+azure-double 0.1.0
+```
+
+The [CLI guide](docs/cli.md#install-the-cli) describes the release files. To build Azure Double from its source code, on Linux or on Windows, follow [Get started](docs/getting-started.md), which explains each step and shows what each command prints.
 
 ## Usage
 

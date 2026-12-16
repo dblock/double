@@ -5,6 +5,7 @@ mod artifact_check;
 mod ci;
 mod deny;
 mod dev_container;
+mod doc_version;
 mod guide_check;
 mod lint_fixtures;
 mod lint_map;
@@ -30,7 +31,7 @@ Tasks:
                  the portal's npm packages, and PORTAL_BROWSER
   artifact-check Install the release in a clean Azure Linux 4 container with
                  Podman and check the CLI and each listener.
-                 --dir <directory>
+                 --dir <directory>, --version <version>
   ci             Run every check that continuous integration runs, in order,
                  and name each step that fails
   deny           Check dependency licenses, bans, sources, and advisories
@@ -39,6 +40,11 @@ Tasks:
   dev-container-pins [<file>]
                  Check that the version pins in .devcontainer/Containerfile,
                  or in <file>, match the files CI reads them from
+  doc-version <release|development> [--version <version>]
+                 Set the version of Azure Double that README.md and
+                 docs/cli.md show, for release, and that
+                 docs/getting-started.md shows, for both. Reads
+                 RCR_RELEASE_VERSION or RCR_NEXT_VERSION without --version
   guide-check    Run each command in docs/getting-started.md, or in the given
                  guide, on a fresh Azure Linux 4 machine with Podman, and check
                  its output against the guide
@@ -53,7 +59,9 @@ Tasks:
                  from the portal's notices and the dependency graph.
                  --check fails when either committed file is stale
   package        Build the release installer, archive, and SHA256SUMS in
-                 target/package, or in --out-dir <directory>
+                 target/package, or in --out-dir <directory>.
+                 --target <target> builds another target's archive, and
+                 --include <directory> --built-from <commit> adds them
   portal-assets  Build the static portal in portal/dist. --check builds it
                  and fails naming any file it adds, removes, or changes,
                  leaving portal/dist as it found it either way
@@ -73,6 +81,7 @@ fn main() -> ExitCode {
             (containerfile, None) => dev_container::run(containerfile.as_deref().map(Path::new)),
             (_, Some(_)) => Err(USAGE.into()),
         },
+        Some("doc-version") => doc_version::run(args),
         Some("guide-check") => guide_check::run(args),
         Some("lint-fixtures") => lint_fixtures::run(),
         Some("lint-map") => match (args.next(), args.next()) {

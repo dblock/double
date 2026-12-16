@@ -10,20 +10,32 @@ An unknown command, unknown option, or extra argument exits with status `2`. The
 
 ## Install the CLI
 
-A release of Azure Double for Linux on x86-64 has three files, which [cargo xtask package](xtask.md#cargo-xtask-package) builds:
+Each [GitHub release of Azure Double](https://github.com/Azure/double/releases) attaches these files, which [cargo xtask package](xtask.md#cargo-xtask-package) builds:
 
 | File | What it holds |
 |---|---|
-| `azure-double-<version>-x86_64-unknown-linux-gnu-install.sh` | The installer: a shell script followed by the files it installs |
+| `azure-double-<version>-x86_64-unknown-linux-gnu-install.sh` | The installer for Linux on x86-64: a shell script followed by the files it installs |
 | `azure-double-<version>-x86_64-unknown-linux-gnu.tar.gz` | The same files in a `tar.gz` archive |
-| `SHA256SUMS` | The SHA-256 checksum of the other two files |
+| `azure-double-<version>-aarch64-apple-darwin.tar.gz` | The files for macOS on Apple silicon |
+| `azure-double-<version>-x86_64-pc-windows-msvc.tar.gz` | The files for Windows on x64, with the executable `bin/azure-double.exe` |
+| `SHA256SUMS` | The SHA-256 checksum of each of the other files |
 
-Both install the same files under a prefix: the executable `bin/azure-double`, and `share/doc/azure-double/LICENSE` and `share/doc/azure-double/THIRD-PARTY-NOTICES.txt`.
+Each archive holds one folder named like the archive. It holds the executable `bin/azure-double`, and `share/doc/azure-double/LICENSE` and `share/doc/azure-double/THIRD-PARTY-NOTICES.txt`. The Linux installer installs the same files under a prefix. The [README](../README.md#installation) shows how to install on each system.
 
-To install, check the files and run the installer with `sh`. The installer needs no network, compiler, or container engine. It needs only `sh` and the core utilities `id`, `mkdir`, `tail`, `head`, `wc`, `chmod`, `mv`, and `rm`, so it also works where `tar` and `gzip` aren't installed, as in the [Azure Linux](https://learn.microsoft.com/en-us/azure/azure-linux/) 4 core image. Then run `azure-double` in the same shell:
+A release also attaches `azure-double-<version>.assets.json`, which the [release workflow](releases.md) writes. It names the version, the commit the files were built from, and each file's size and SHA-256 checksum.
+
+The latest release is azure-double 0.1.0. To download its files into the current folder:
+
+```bash
+curl -fsSLO https://github.com/Azure/double/releases/download/v0.1.0/azure-double-0.1.0-x86_64-unknown-linux-gnu-install.sh
+curl -fsSLO https://github.com/Azure/double/releases/download/v0.1.0/azure-double-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+curl -fsSLO https://github.com/Azure/double/releases/download/v0.1.0/SHA256SUMS
+```
+
+`--ignore-missing` skips the files for other systems that you didn't download. To install, check the files and run the installer with `sh`. The installer needs no network, compiler, or container engine. It needs only `sh` and the core utilities `id`, `mkdir`, `tail`, `head`, `wc`, `chmod`, `mv`, and `rm`, so it also works where `tar` and `gzip` aren't installed, as in the [Azure Linux](https://learn.microsoft.com/en-us/azure/azure-linux/) 4 core image. Then run `azure-double` in the same shell:
 
 ```console
-$ sha256sum --check SHA256SUMS
+$ sha256sum --check --ignore-missing SHA256SUMS
 azure-double-0.1.0-x86_64-unknown-linux-gnu-install.sh: OK
 azure-double-0.1.0-x86_64-unknown-linux-gnu.tar.gz: OK
 $ sh azure-double-0.1.0-x86_64-unknown-linux-gnu-install.sh
@@ -56,6 +68,8 @@ tar -xzf azure-double-0.1.0-x86_64-unknown-linux-gnu.tar.gz -C /usr/local --stri
 ```
 
 [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check) checks the files and runs the installer in a clean Azure Linux 4 container, as root and as another account, and checks where it installs and what it prints.
+
+The [release workflow](releases.md) runs the macOS and Windows executables on those systems before it attaches them. Each one prints its version and its help, and starts until it reports that it's ready.
 
 ## Build the CLI
 

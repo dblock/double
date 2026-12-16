@@ -1,0 +1,10 @@
+publication = "github"
+manifest = "crates/azure-double/Cargo.toml"
+validation = [["cargo", "xtask", "ci"]]
+prepare-command = ["cargo", "xtask", "doc-version", "release"]
+bump-command = ["cargo", "xtask", "doc-version", "development"]
+# On GitHub Actions the release adds the Windows and macOS archives that the workflow's binaries
+# jobs built from the dispatched commit, and fails without them.
+package-command = ["bash", "-euo", "pipefail", "-c", "rm -rf target/release-assets && if [ \"${GITHUB_ACTIONS:-}\" = true ]; then cargo xtask package --out-dir target/release-assets --include \"$RUNNER_TEMP/binaries\" --built-from \"$GITHUB_SHA\"; else cargo xtask package --out-dir target/release-assets; fi"]
+artifact-check-command = ["cargo", "xtask", "artifact-check", "--dir", "{artifact-directory}", "--version", "{release-version}"]
+assets = ["target/release-assets/*"]

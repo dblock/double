@@ -1,0 +1,8 @@
+[package]
+name = "freebsd-only-dependency"
+version = "0.1.0"
+description = "A crate used only on FreeBSD, which the release targets exclude"
+edition = "2024"
+license = "MIT"
+repository = "https://example.com/freebsd-only-dependency"
+publish = false

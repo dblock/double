@@ -39,7 +39,9 @@ Tasks:
                  from the portal's notices and the dependency graph.
                  --check fails when either committed file is stale
   package        Build the release installer, archive, and SHA256SUMS in
-                 target/package, or in --out-dir <directory>
+                 target/package, or in --out-dir <directory>.
+                 --target <target> builds another target's archive, and
+                 --include <directory> --built-from <commit> adds them
   portal-assets  Build the static portal in portal/dist. --check builds it
                  and fails naming any file it adds, removes, or changes,
                  leaving portal/dist as it found it either way
@@ -76,14 +78,14 @@ The portal's scanner tests serve local fixtures with an image that has no altern
 
 This task checks a release the way a user installs it. It runs the pinned Azure Linux 4 core image unchanged in a container with no network, no source tree, no compiler, no `tar` or `gzip`, and no container-engine socket, and adds a `dev` account with the home directory a new account gets. It copies in the files that [cargo xtask package](#cargo-xtask-package) wrote, installs them as the [install section of the CLI guide](cli.md#install-the-cli) describes, and checks the installed CLI and every listener that `azure-double start` runs. [xtask/src/artifact_check.rs](../xtask/src/artifact_check.rs) holds the image digest and the checks.
 
-The task reads the files from `target/package`, or from the directory after `--dir`. It first checks each file's SHA-256 against `SHA256SUMS`, and stops before it creates a container when one doesn't match. It runs Podman from `PATH`, and stops before it reads the files when Podman isn't there. It pulls the image by digest only when Podman doesn't have it.
+The task reads the files from `target/package`, or from the directory after `--dir`. The files and the installed CLI must have the version of the `azure-double` package, or the version after `--version`. A [release](releases.md) passes `--version` with the version it built, because its manifest already names the next development version when it checks the files again on a retry. It first checks each file's SHA-256 against `SHA256SUMS`, and stops before it creates a container when one doesn't match. It runs Podman from `PATH`, and stops before it reads the files when Podman isn't there. It pulls the image by digest only when Podman doesn't have it.
 
 Each check prints `ok <check>` or `FAILED <check>: <reason>`. The task runs every check even after one fails, and exits with status 1 when any check fails.
 
 | Check | What it checks |
 |---|---|
 | `environment` | The checks run as `dev`, with only the loopback network interface, no compiler, `tar`, or `gzip`, no Unix socket under `/run`, and no `azure-double` installed |
-| `archive` | `sha256sum --check --strict SHA256SUMS` passes in the container |
+| `archive` | `sha256sum --check --strict --ignore-missing SHA256SUMS` passes in the container |
 | `install-refused` | With `~/.local/bin` not on `PATH`, the installer exits with status 1, names the directory, and installs nothing |
 | `install` | In one login shell, `sh <installer>` installs into `~/.local`, then `azure-double --version` runs from `~/.local/bin` with no other step |
 | `install-damaged` | The installer run from standard input, and the installer without its last 100 bytes, each exit with status 1, say why, and leave the installed `azure-double` byte for byte as it was |
@@ -199,6 +201,32 @@ This task checks every crate in `Cargo.lock` against the [dependency policy](dep
 The [dev container's Containerfile](../.devcontainer/Containerfile) repeats five pins, because a Containerfile can't read its base image or build arguments from another file. This task compares each copy with its source. The `FROM` image must match [xtask/ci/azure-linux-image](../xtask/ci/azure-linux-image), `RUST_TOOLCHAIN` must match `channel` in [rust-toolchain.toml](../rust-toolchain.toml), and `RUSTUP_VERSION`, `RUSTUP_SHA256`, and `CARGO_DENY_VERSION` must match the variables of the same names in the [CI workflow](../.github/workflows/ci.yml). To check an edited copy of the Containerfile, pass its path: `cargo xtask dev-container-pins <file>`.
 
 When every pin matches, the task prints one `ok:` line with the number of pins and exits with status 0. Otherwise it prints one line for each pin that is missing or differs, naming the pin and both values, and exits with status 1. The `dev_container` tests run the task on the workspace's Containerfile, so a mismatch also fails the `test` step of `cargo xtask ci`.
+
+## cargo xtask doc-version
+
+This task sets the version of Azure Double that the guides show, in file names, download URLs, commands, and output. The [release workflow](releases.md#keep-the-version-in-the-guides-current) runs it. `release` sets the version on the [README](../README.md), the [CLI guide](cli.md), and the [getting-started guide](getting-started.md). `development` sets it only on the getting-started guide, which builds from source. The version comes from `--version`, or from `RCR_RELEASE_VERSION` for `release` and `RCR_NEXT_VERSION` for `development`, which the release sets. [xtask/src/doc_version.rs](../xtask/src/doc_version.rs) lists the pages and the text that comes before each version it sets.
+
+The task prints how many versions it set on each page. A page that shows no version fails the task, so a page whose versions it can't find doesn't go out of date unnoticed. This run sets the version the pages already show, so it changes nothing:
+
+```console
+$ cargo xtask doc-version release --version 0.1.0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running `target/debug/xtask doc-version release --version 0.1.0`
+README.md: set 9 versions to 0.1.0.
+docs/cli.md: set 14 versions to 0.1.0.
+docs/getting-started.md: set 7 versions to 0.1.0.
+```
+
+Without `--version` and without the variable, the task stops and changes nothing:
+
+```console
+$ cargo xtask doc-version development
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running `target/debug/xtask doc-version development`
+RCR_NEXT_VERSION is not set. Set it or pass --version. Usage: cargo xtask doc-version <release|development> [--version <version>]
+$ echo "exit $?"
+exit 1
+```
 
 ## cargo xtask guide-check
 
@@ -335,7 +363,7 @@ Wrote THIRD-PARTY-NOTICES.txt and portal/dist/notices.txt: 23 Rust crates listed
 
 ## cargo xtask package
 
-This task builds the release of `azure-double` for `x86_64-unknown-linux-gnu`, the package and target that [xtask/src/release.rs](../xtask/src/release.rs) names, and writes three files to `target/package`, or to the directory after `--out-dir`: the installer, the `tar.gz` archive, and `SHA256SUMS`. The [install section of the CLI guide](cli.md#install-the-cli) describes the files and how to install them. [xtask/src/package.rs](../xtask/src/package.rs) writes them.
+This task builds the release of `azure-double` for `x86_64-unknown-linux-gnu`, the package and first target that [xtask/src/release.rs](../xtask/src/release.rs) names, and writes three files to `target/package`, or to the directory after `--out-dir`: the installer, the `tar.gz` archive, and `SHA256SUMS`. The [install section of the CLI guide](cli.md#install-the-cli) describes the files and how to install them. [xtask/src/package.rs](../xtask/src/package.rs) writes them.
 
 The task runs in this order: it fetches the workspace's locked dependencies with `cargo fetch --locked`, reads the notices, offline, from the dependency graph that fetch just populated, and only then builds the release. Fetching first means the task works on a fresh checkout whose Cargo cache holds none of the workspace's crates yet, since [cargo xtask notices](#cargo-xtask-notices) reads `cargo metadata` and `cargo tree` with `--offline` and fails without a populated cache.
 
@@ -350,6 +378,25 @@ ff6026cfbf665845922fa8454e905cd409766c762d82b18973656cc5ca452ca7  azure-double-0
 56bae951bef2d572015cddb85a861f98f72449a8981cca079e6cbb8c2b041962  azure-double-0.1.0-x86_64-unknown-linux-gnu.tar.gz
 target/package
 ```
+
+With `--target`, the task builds for another target that `release.rs` names, `aarch64-apple-darwin` or `x86_64-pc-windows-msvc`, on a machine of that system. It writes only the `tar.gz` archive and `SHA256SUMS`. The Windows archive holds `bin/azure-double.exe`:
+
+```console
+$ cargo xtask package --target aarch64-apple-darwin --out-dir target/package
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running `target/debug/xtask package --target aarch64-apple-darwin --out-dir target/package`
+    Finished `release` profile [optimized] target(s) in 0.04s
+4366e5f4b13f407da5f5c03766151cdc7a614a5d49bba0f69d1afd7ade8fbb64  azure-double-0.1.0-aarch64-apple-darwin.tar.gz
+target/package
+$ cargo xtask package --target riscv64gc-unknown-linux-gnu
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running `target/debug/xtask package --target riscv64gc-unknown-linux-gnu`
+--target must be one of x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc, aarch64-apple-darwin, not riscv64gc-unknown-linux-gnu.
+$ echo "exit $?"
+exit 1
+```
+
+The [release workflow](releases.md#validation-and-publication) builds those archives on their own runners. The Linux build adds them with `--include <directory> --built-from <commit>`, and lists them in `SHA256SUMS`. It fails unless the directory holds this version's archive for each other target, with the executable for that target in it. Before it builds, it runs `git diff --name-only <commit> HEAD` and fails when a changed path is not `CHANGELOG.md`, `README.md`, `rcr.toml`, or under `docs/` or `.github/`, because the archives were built from `<commit>`. The two options go together, and only for the Linux target.
 
 ## cargo xtask portal-assets
 

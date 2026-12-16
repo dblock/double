@@ -6,6 +6,8 @@
 
 Azure Double runs local *fakes* of Azure services, small working stand-ins that an application's tests call in place of Azure. In this guide, you build and install Azure Double from its source code, start it, check that it runs, load a test directory with a user, a group, and an application, get an access token for the application, and send a group-membership check to its fake of Microsoft Graph. It takes about 15 minutes, most of it for the first build.
 
+The [installation steps in the README](../README.md#installation) install a published release instead of building one. This guide builds from source, so it shows the version that the source has, which is the next version after the latest release.
+
 ## How to read this guide
 
 - Each step is one action. Run its command in a terminal, in the `double` folder that you get in [Before you begin](#before-you-begin), unless the step says otherwise.
@@ -98,7 +100,7 @@ The repository asks for Rust 1.100.1 in `rust-toolchain.toml`, and the first `ca
 
 ## Install
 
-There's no published release to download, so you build Azure Double from the source code.
+This guide builds Azure Double from the source code.
 
 ### Install on Linux
 

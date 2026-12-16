@@ -17,9 +17,10 @@ use std::process::{Command, Output, Stdio};
 use serde_json::{Value, json};
 
 use crate::package::{self, PACKAGE, SUMS};
+use crate::release;
 use crate::workspace_root;
 
-const USAGE: &str = "Usage: cargo xtask artifact-check [--dir <directory>]";
+const USAGE: &str = "Usage: cargo xtask artifact-check [--dir <directory>] [--version <version>]";
 /// The container engine the check runs.
 const ENGINE: &str = "podman";
 /// Azure Linux 4 core, tag `4-2026120601`, pinned by digest so every run starts from the same
@@ -41,14 +42,17 @@ const UNROUTED: &str = "azure-double-artifact-check/unrouted";
 
 type Check = Result<(), String>;
 
-/// Checks the release in `--dir`, or in `target/package` by default.
+/// Checks the release in `--dir`, or in `target/package` by default. The files and the installed
+/// CLI must have the version after `--version`, or the version of the `azure-double` package by
+/// default. A release passes the version it built, since its manifest may already name the next
+/// development version when the check runs again.
 ///
 /// # Errors
 ///
 /// Returns an error when the arguments are invalid, Podman isn't on `PATH`, a checksum doesn't
 /// match `SHA256SUMS`, the container can't start, any check fails, or cleanup fails.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
-    let dir = parse(args)?;
+    let Arguments { dir, version } = parse(args)?;
     let engine = ENGINE;
     if !Command::new(engine)
         .arg("--version")
@@ -60,7 +64,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error
     }
     let metadata = package::metadata()?;
     let dir = dir.unwrap_or_else(|| package::default_out_dir(&metadata));
-    let version = metadata.version;
+    let version = version.unwrap_or_else(|| metadata.version.clone());
     let sums = fs::read_to_string(dir.join(SUMS))
         .map_err(|error| format!("could not read {}: {error}", dir.join(SUMS).display()))?;
     let mut files = Vec::new();
@@ -115,18 +119,38 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error
     }
 }
 
-fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<PathBuf>, String> {
-    let mut dir = None;
+/// The files to check and the version they must have.
+#[derive(Debug, PartialEq, Eq)]
+struct Arguments {
+    dir: Option<PathBuf>,
+    version: Option<String>,
+}
+
+fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Arguments, String> {
+    let mut parsed = Arguments {
+        dir: None,
+        version: None,
+    };
     let mut args = args.into_iter();
     while let Some(flag) = args.next() {
         let value = args.next().ok_or(USAGE)?;
-        if flag == "--dir" && dir.is_none() {
-            dir = Some(PathBuf::from(value));
+        if flag == "--dir" && parsed.dir.is_none() {
+            parsed.dir = Some(PathBuf::from(value));
+        } else if flag == "--version" && parsed.version.is_none() {
+            let version = value
+                .into_string()
+                .map_err(|value| format!("--version {} is not UTF-8. {USAGE}", value.display()))?;
+            if !release::is_version(&version) {
+                return Err(format!(
+                    "--version must be a version such as 1.2.3, not {version:?}. {USAGE}"
+                ));
+            }
+            parsed.version = Some(version);
         } else {
             return Err(USAGE.into());
         }
     }
-    Ok(dir)
+    Ok(parsed)
 }
 
 /// A stable hash of the workspace path followed by a fresh random value.
@@ -421,7 +445,10 @@ impl Target<'_> {
             self.write(name, bytes)?;
         }
         self.write(SUMS, release.sums.as_bytes())?;
-        let sums = self.login("sha256sum --check --strict SHA256SUMS", &[])?;
+        let sums = self.login(
+            "sha256sum --check --strict --ignore-missing SHA256SUMS",
+            &[],
+        )?;
         expect(sums.status.success(), "sha256sum --check failed", &sums)
     }
 
@@ -817,5 +844,46 @@ impl Target<'_> {
             self.loopback_only(&ports)
         })();
         self.stopping("start", &pid, result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<OsString> {
+        list.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn parses_the_directory_and_version() {
+        assert_eq!(
+            parse(args(&[])),
+            Ok(Arguments {
+                dir: None,
+                version: None
+            })
+        );
+        assert_eq!(
+            parse(args(&["--dir", "assets", "--version", "0.2.0"])),
+            Ok(Arguments {
+                dir: Some(PathBuf::from("assets")),
+                version: Some("0.2.0".to_owned())
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_a_version_that_is_not_one() {
+        let error = parse(args(&["--version", "v0.2.0"])).expect_err("v0.2.0 is refused");
+        assert!(
+            error.starts_with("--version must be a version such as 1.2.3"),
+            "{error}"
+        );
+        assert_eq!(parse(args(&["--version"])), Err(USAGE.to_owned()));
+        assert_eq!(
+            parse(args(&["--version", "0.2.0", "--version", "0.2.1"])),
+            Err(USAGE.to_owned())
+        );
     }
 }
