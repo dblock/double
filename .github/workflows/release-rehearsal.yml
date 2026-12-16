@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  TOOL_REF: 7fdf7d33c623a229cc43ecf8bdc06c34ee92fb42
+  TOOL_REF: ee905235c29bdaf864392e6603efd42dc7066dea
 
 jobs:
   rehearse:
