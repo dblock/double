@@ -19,7 +19,7 @@ path = "tests/support/with_faults.rs"
 
 [dependencies]
 azure-double-ambient = { version = "0.1.0", path = "../azure-double-ambient" }
-azure-double = { version = "0.1.0", path = "../azure-double" }
+azure-double = { version = "0.2.0", path = "../azure-double" }
 azure-double-provider = { version = "0.1.0", path = "../azure-double-provider" }
 azure-double-state = { version = "0.1.0", path = "../azure-double-state" }
 base64 = "0.23.1"

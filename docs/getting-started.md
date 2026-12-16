@@ -113,19 +113,19 @@ This guide builds Azure Double from the source code.
    ```console output
    ...
        Finished `release` profile [optimized] target(s) in [..]
-   [..]  azure-double-0.1.0-x86_64-unknown-linux-gnu-install.sh
-   [..]  azure-double-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+   [..]  azure-double-0.2.0-x86_64-unknown-linux-gnu-install.sh
+   [..]  azure-double-0.2.0-x86_64-unknown-linux-gnu.tar.gz
    [..]/target/package
    ```
 
 2. Run the installer. It copies `azure-double` to `~/.local/bin`. No host-name or machine trust change is needed:
 
    ```bash runnable
-   sh target/package/azure-double-0.1.0-x86_64-unknown-linux-gnu-install.sh
+   sh target/package/azure-double-0.2.0-x86_64-unknown-linux-gnu-install.sh
    ```
 
    ```console output
-   Installed azure-double 0.1.0 in /home/dev/.local/bin/azure-double.
+   Installed azure-double 0.2.0 in /home/dev/.local/bin/azure-double.
    ```
 
    If it says instead that `~/.local/bin` isn't on `PATH`, add that folder to `PATH` and run the installer again, as [Install the CLI](cli.md#install-the-cli) describes.
@@ -141,7 +141,7 @@ This guide builds Azure Double from the source code.
    ```console output
    ...
      Installing C:\Users\dev\.cargo\bin\azure-double.exe
-      Installed package `azure-double v0.1.0 (C:\Users\dev\double\crates\azure-double)` (executable `azure-double.exe`)
+      Installed package `azure-double v0.2.0 (C:\Users\dev\double\crates\azure-double)` (executable `azure-double.exe`)
    ```
 
 ### Check the install
@@ -153,7 +153,7 @@ This guide builds Azure Double from the source code.
    ```
 
    ```console output
-   azure-double 0.1.0
+   azure-double 0.2.0
    ```
 
 ## Start Azure Double
@@ -196,7 +196,7 @@ This guide builds Azure Double from the source code.
    ```
 
    ```console output
-   {"status":"ready","version":"0.1.0","portal":{"status":"running","address":"http://127.0.0.1:7400/"},"capabilities":["directory check"]}
+   {"status":"ready","version":"0.2.0","portal":{"status":"running","address":"http://127.0.0.1:7400/"},"capabilities":["directory check"]}
    ```
 
 ## Try it: check a group membership
