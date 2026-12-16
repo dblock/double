@@ -39,10 +39,12 @@ jobs:
           git init --quiet --bare --initial-branch main "$RUNNER_TEMP/remote.git"
           git remote add origin "$RUNNER_TEMP/remote.git"
           git switch --quiet --create main
+          # The local remote is not a GitHub URL, so name the repository for the tool.
+          printf 'github-repository = "dblock/double"\n' >> rcr.toml
           if [[ "${{ matrix.entry.case }}" == failing ]]; then
             printf '\nfn  rehearsal_formatting_error() {}\n' >> xtask/src/main.rs
-            git commit --quiet --all --message "Break formatting for the rehearsal"
           fi
+          git commit --quiet --all --message "Set up the ${{ matrix.entry.case }} rehearsal"
           git push --quiet --set-upstream origin main
           git remote --verbose
 
