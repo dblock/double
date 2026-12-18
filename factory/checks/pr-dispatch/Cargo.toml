@@ -1,0 +1,25 @@
+[package]
+name = "factory-pr-dispatch"
+version = "0.1.0"
+description = "Lists open Azure Double pull requests whose checks finished, for a maintainer to review"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pr-dispatch"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[lints]
+workspace = true
+
+[[test]]
+name = "dispatch"
+path = "tests/dispatch.rs"
+harness = false

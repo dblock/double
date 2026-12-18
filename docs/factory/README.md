@@ -324,6 +324,8 @@ The [workflow directory](workflows/README.md) maps contributor requests, upstrea
 
 ## Checks and required artifacts
 
+The [pull request dispatcher](checks/pr-dispatch.md) lists review candidates for maintainers. It runs separately from the service build workflows. It isn't a check: it exits with 0 whenever it prints the queue, including pull requests whose checks failed.
+
 Each factory check writes machine-readable results, except `runner validate`, which prints one `<file>: <finding>` line per finding to standard error. It returns zero only when all required cases pass. A failure or a missing result gives a nonzero exit code.
 
 | Required artifact | Invocation contract and result |

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "factory/checks/acceptance", "factory/checks/agent-routing", "factory/checks/contribution-review", "factory/checks/evidence", "factory/checks/plugin", "factory/checks/prompts", "factory/checks/security", "factory/checks/source-similarity", "factory/checks/workflows", "factory/runner", "factory/runner/model", "factory/schemas", "xtask"]
+members = ["crates/*", "factory/checks/acceptance", "factory/checks/agent-routing", "factory/checks/contribution-review", "factory/checks/evidence", "factory/checks/plugin", "factory/checks/pr-dispatch", "factory/checks/prompts", "factory/checks/security", "factory/checks/source-similarity", "factory/checks/workflows", "factory/runner", "factory/runner/model", "factory/schemas", "xtask"]
 exclude = ["experiments/state-store", "tests/lint-fixtures"]
 resolver = "3"
 

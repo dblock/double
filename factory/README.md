@@ -8,6 +8,8 @@ The factory builds each service with [service-build](workflows/service-build.yam
 
 To start from an application's code and Bicep, [inventory the application with app-input](../docs/factory/workflows/app-input.md).
 
+To pick a pull request for review, [find pull requests ready for review](../docs/factory/checks/pr-dispatch.md).
+
 ## Install from a checkout
 
 Use Git, [PowerShell](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-linux) 7.4 or newer, and [GitHub Copilot CLI](https://docs.github.com/copilot/how-tos/copilot-cli). The installation tests use CLI 1.0.124. From the root of your Azure Double checkout, run:

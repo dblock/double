@@ -652,6 +652,14 @@ name = "factory-plugin-checks"
 version = "0.1.0"
 
 [[package]]
+name = "factory-pr-dispatch"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "factory-prompts-check"
 version = "0.1.0"
 dependencies = [
