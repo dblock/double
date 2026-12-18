@@ -2,3 +2,63 @@ publication = "github"
 changelog-format = "github-release-notes"
 manifest = "crates/azure-double/Cargo.toml"
 validation = [["cargo", "xtask", "ci"]]
+# The release workflow's release-files job builds the release files from the dispatched commit,
+# GITHUB_SHA, runs cargo xtask artifact-check on them, and uploads them as the release-files
+# artifact of the run. This command downloads them with the release job's token, which needs
+# actions: read, into an empty directory. It builds nothing, so the release attaches the files
+# that passed the checks.
+package-command = [
+  "bash",
+  "-euo",
+  "pipefail",
+  "-c",
+  '''
+  download=$(mktemp -d)
+  query="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=release-files"
+  curl --proto '=https' --tlsv1.2 --fail --silent --show-error \
+    --header "Authorization: Bearer $GITHUB_TOKEN" --header "Accept: application/vnd.github+json" \
+    --output "$download/artifacts.json" "$query"
+  url=$(jq --raw-output 'if .total_count == 1 then .artifacts[0].archive_download_url
+    else error("The run has \(.total_count) artifacts named release-files, not 1.") end' \
+    "$download/artifacts.json")
+  curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+    --header "Authorization: Bearer $GITHUB_TOKEN" --output "$download/artifact.zip" "$url"
+  rm -rf target/release-assets
+  mkdir -p target/release-assets
+  unzip -q "$download/artifact.zip" -d target/release-assets
+  ''',
+]
+# The release job's container can't start Podman, so the release-files job runs
+# cargo xtask artifact-check before this job starts. This command checks that the files the
+# release tool selected and retained are those files, for the release version, and no others.
+# The inventory lists every file that the assets glob selected.
+artifact-check-command = [
+  "bash",
+  "-euo",
+  "pipefail",
+  "-c",
+  '''
+  cd "$1"
+  version=$2
+  compare() {
+    if [[ $2 != "$3" ]]; then
+      printf '%s:\n%s\nbut the release of %s has:\n%s\n' "$1" "$2" "$version" "$3"
+      exit 1
+    fi
+  }
+  sha256sum --check --strict SHA256SUMS
+  expected=$(printf '%s\n' "azure-double-$version-aarch64-apple-darwin.tar.gz" \
+    "azure-double-$version-x86_64-unknown-linux-gnu-install.sh" \
+    "azure-double-$version-x86_64-unknown-linux-gnu.tar.gz" | sort)
+  listed=$(sed 's/^[0-9a-f]\{64\}  //' SHA256SUMS | sort)
+  selected=$(jq --raw-output '.assets[].filename' "azure-double-$version.assets.json" | sort)
+  compare "SHA256SUMS lists" "$listed" "$expected"
+  compare "The assets glob selected" "$selected" "$(printf '%s\nSHA256SUMS\n' "$expected" | sort)"
+  ''',
+  "bash",
+  "{artifact-directory}",
+  "{release-version}",
+]
+# Selects every file the package command downloaded. The check command requires exactly the
+# release's files.
+assets = ["target/release-assets/*"]

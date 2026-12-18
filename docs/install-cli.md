@@ -4,7 +4,7 @@ Use the Linux x86-64 installer to run `azure-double` by name, or build a debug e
 
 ## Install the CLI
 
-A release of Azure Double for Linux on x86-64 has three files, which [cargo xtask package](xtask.md#cargo-xtask-package) builds:
+A local build of the Linux x86-64 release produces three files, which [cargo xtask package](xtask.md#cargo-xtask-package) builds:
 
 | File | What it holds |
 |---|---|
@@ -14,7 +14,9 @@ A release of Azure Double for Linux on x86-64 has three files, which [cargo xtas
 
 Both install the same files under a prefix: the executable `bin/azure-double`, and `share/doc/azure-double/LICENSE` and `share/doc/azure-double/THIRD-PARTY-NOTICES.txt`.
 
-To make the three files from a source checkout, follow the build step in [Install on Linux](getting-started.md#install-on-linux). Run the checks and installer below from `target/package`, or from the directory that holds all three files if you already have them. The installer needs no network, compiler, or container engine. It needs only `sh` and the core utilities `id`, `mkdir`, `tail`, `head`, `wc`, `chmod`, `mv`, and `rm`, so it also works where `tar` and `gzip` aren't installed, as in the [Azure Linux](https://learn.microsoft.com/en-us/azure/azure-linux/) 4 core image. Then run `azure-double` in the same shell:
+To make the three files from a source checkout, follow the build step in [Install on Linux](getting-started.md#install-on-linux). Run the checks and installer below from `target/package`, or from the directory that holds all three files if you already have them. The installer needs no network, compiler, or container engine. It needs only `sh` and the core utilities `id`, `mkdir`, `tail`, `head`, `wc`, `chmod`, `mv`, and `rm`, so it also works where `tar` and `gzip` aren't installed, as in the [Azure Linux](https://learn.microsoft.com/en-us/azure/azure-linux/) 4 core image. Then run `azure-double` in the same shell.
+
+A [GitHub Release](https://github.com/Azure/double/releases) of Azure Double also holds `azure-double-<version>-aarch64-apple-darwin.tar.gz`, the same files built for macOS on Apple silicon, and its `SHA256SUMS` lists that archive too. When you downloaded only the Linux files from a release, check them with `sha256sum --check --ignore-missing SHA256SUMS` in place of the first command below, and confirm that both Linux files print `OK` before you run the installer. Without `--ignore-missing`, the check fails on each listed file you didn't download. For the files in `target/package`, run the commands as shown:
 
 ```console
 $ sha256sum --check SHA256SUMS
@@ -50,6 +52,20 @@ tar -xzf azure-double-0.1.0-x86_64-unknown-linux-gnu.tar.gz -C /usr/local --stri
 ```
 
 [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check) checks the files and runs the installer in a clean Azure Linux 4 container, as root and as another account, and checks where it installs and what it prints.
+
+## Run the CLI on macOS
+
+On a Mac with Apple silicon, download the macOS archive and `SHA256SUMS` from the GitHub Release with `gh release download` or `curl`. The executable isn't signed with an Apple Developer ID. Check the archive, unpack it, and run `azure-double` from the directory it creates. Replace `0.1.0` in the commands below with the version you downloaded:
+
+```console
+$ shasum -a 256 --check --ignore-missing SHA256SUMS
+azure-double-0.1.0-aarch64-apple-darwin.tar.gz: OK
+$ tar -xzf azure-double-0.1.0-aarch64-apple-darwin.tar.gz
+$ ./azure-double-0.1.0-aarch64-apple-darwin/bin/azure-double --version
+azure-double 0.1.0
+```
+
+To run it by name, copy `bin/azure-double` into a directory on your `PATH`. [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check) checks the files in the macOS archive but doesn't run its executable.
 
 ## Build the CLI
 

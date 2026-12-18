@@ -1,16 +1,16 @@
 # Releases
 
-Maintainers release Azure Double through the [Release workflow](../.github/workflows/release.yml). It uses [rust-crate-release](https://github.com/dblock/rust-crate-release) to validate the source, prepare the version and generated notes, push the release source and tag, create a GitHub Release, and prepare the next development version.
+Maintainers release Azure Double through the [Release workflow](../.github/workflows/release.yml). The workflow builds and checks the release files. It uses [rust-crate-release](https://github.com/dblock/rust-crate-release) to validate the source, prepare the version and generated notes, push the release source and tag, create a GitHub Release with the checked files attached, and prepare the next development version.
 
-This is a **GitHub-only source release**. It does not publish to crates.io, build installers, or attach compiled binaries. GitHub provides source archives for the release tag. The workspace's `publish = false` policy stays in place. The separate [packaging and artifact-check tasks](xtask.md#cargo-xtask-package) build a Linux installer and archives for Linux and macOS, and check them.
+This is a **GitHub-only release**. It does not publish to crates.io, and the workspace's `publish = false` policy stays in place. GitHub provides source archives for the release tag. The release attaches the files that [cargo xtask package](xtask.md#cargo-xtask-package) builds, as [Release files](#release-files) describes: the Linux x86-64 installer and archive, the macOS arm64 archive, `SHA256SUMS`, and the release tool's list of the files.
 
 ## Set up release access
 
-The workflow starts only by manual dispatch, and its job runs only on the default branch of `Azure/double`. Anyone with write access to the repository can dispatch it. Merge the release workflow and configuration onto that branch before using the Actions page or `gh workflow run`. Neither a pull request nor a tag push starts a release.
+The workflow starts only by manual dispatch, and its jobs run only on the default branch of `Azure/double`. Anyone with write access to the repository can dispatch it. A fork can also run a dry run on its own default branch. This rehearses a change to the workflow before it merges, and publishes nothing. Merge the release workflow and configuration onto that branch before using the Actions page or `gh workflow run`. Neither a pull request nor a tag push starts a release.
 
 The pinned reusable workflow runs its job in a GitHub environment called `release`. Azure Double doesn't require that environment to be protected. GitHub [creates a missing environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) with no protection when a workflow first names it, so the first dispatch, dry run or real, creates `release` and no one approves the job. The release goes to GitHub only and the job inherits no secrets, so the environment guards no registry credential, and the workflow already runs only on the default branch. Maintainers who want a second person to approve each release add required reviewers to the environment in the repository settings, which takes admin access. The approval then holds the release job, not the dispatch. `gh api repos/Azure/double/environments/release --jq .protection_rules` prints the rules in effect. Allow the pinned `dblock/rust-crate-release` reusable workflow under the repository's Actions policy.
 
-The release job needs permission to read its retained Actions artifacts and write repository contents. The reusable workflow also declares `id-token: write` for its crate-publishing mode. GitHub does not start a called workflow that declares a permission its caller does not grant, as its [reusable workflow reference](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations) describes, so this workflow grants it. GitHub-only releases do not request a registry identity or token. The workflow pushes its release commit and its next-development commit straight to the default branch and creates the `vX.Y.Z` tag. A workflow token does not bypass branch or tag rules. The [checked-in rules for `main`](../.github/rulesets/protect-main.json) require a pull request and passing status checks for every change and name no bypass actor. **When rules like these are in effect, the release push fails.** The file shows what maintainers import, not what is in effect, so read the live rules before the first release: `gh api repos/Azure/double/rules/branches/main` lists the rules that apply to `main`, and `gh api repos/Azure/double/rulesets` lists the rulesets, including any for tags. When they block the push, maintainers decide how a release may push, for example a bypass actor for the release identity, and change the ruleset through a reviewed pull request. Do not disable branch protection to make a run pass.
+The release job needs permission to read the run's Actions artifacts and write repository contents. Its package command reads the checked release files, and the release tool reads its retained files, with the job's token. The workflow's other jobs, which build and check the files, only read the repository. The reusable workflow also declares `id-token: write` for its crate-publishing mode. GitHub does not start a called workflow that declares a permission its caller does not grant, as its [reusable workflow reference](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations) describes, so this workflow grants it. GitHub-only releases do not request a registry identity or token. The workflow pushes its release commit and its next-development commit straight to the default branch and creates the `vX.Y.Z` tag. A workflow token does not bypass branch or tag rules. The [checked-in rules for `main`](../.github/rulesets/protect-main.json) require a pull request and passing status checks for every change and name no bypass actor. **When rules like these are in effect, the release push fails.** The file shows what maintainers import, not what is in effect, so read the live rules before the first release: `gh api repos/Azure/double/rules/branches/main` lists the rules that apply to `main`, and `gh api repos/Azure/double/rulesets` lists the rulesets, including any for tags. When they block the push, maintainers decide how a release may push, for example a bypass actor for the release identity, and change the ruleset through a reviewed pull request. Do not disable branch protection to make a run pass.
 
 No crates.io account, registry token, or trusted publisher is needed. The workflow does not accept a personal access token or inherit repository secrets.
 
@@ -28,19 +28,33 @@ No crates.io account, registry token, or trusted publisher is needed. The workfl
    A dry run isn't read-only: it runs setup, validation, and release preparation, and uploads the prepared release files as a workflow artifact named `rcr-release-<run-id>-<attempt>`. It then stops before it pushes, tags, or creates the release. A dry run uses the `release` environment too, so the environment's required reviewers, if any, approve it. Find the run ID and download the artifact, then read the generated notes in its `source-inputs.json`:
 
    ```shell
-   gh run list --workflow release.yml --repo Azure/double --limit 1 --json databaseId,attempt,createdAt
+   gh run list --workflow release.yml --repo Azure/double --limit 1 --json databaseId,createdAt
+   gh api repos/Azure/double/actions/runs/<run-id>/artifacts --jq '.artifacts[].name'
    gh run download <run-id> --repo Azure/double --name rcr-release-<run-id>-<attempt> --dir dry-run
    ```
 
-   Check that `createdAt` matches the dispatch you just made. The attempt is 1 unless the run was rerun.
+   Check that `createdAt` matches the dispatch you just made. The second command lists the run's artifacts. Use the attempt whose result you checked in `gh run view`. The attempt is 1 unless the run was rerun, and an attempt that failed before its `release` job uploaded files has no `rcr-release` artifact. The artifact also holds the [release files](#release-files) that the real release attaches. Check that `SHA256SUMS` lists the installer and both archives with the version you set in step 2, and that the run's `Build and check the release files` job passed:
 
-5. When the dry run passes and its notes list the merged pull requests you reviewed in step 1, confirm that the release identity can push the default branch and create the tag under the live rules. Keep protections intact; do not dispatch the real release until this check passes. The real release generates its notes again from the default branch, so merge nothing between the dry run and the real release, or run another dry run. Then dispatch it:
+   ```shell
+   gh run view <run-id> --repo Azure/double
+   cat dry-run/SHA256SUMS
+   (cd dry-run && sha256sum --check --strict SHA256SUMS)
+   ```
+
+5. When the dry run passes, including its check of the release files, and its notes list the merged pull requests you reviewed in step 1, confirm that the release identity can push the default branch and create the tag under the live rules. Keep protections intact; do not dispatch the real release until this check passes. The real release generates its notes again from the default branch, so merge nothing between the dry run and the real release, or run another dry run. Then dispatch it:
 
    ```shell
    gh workflow run release.yml --repo Azure/double --ref main -f dry-run=false
    ```
 
-6. If the `release` environment has required reviewers, one of them approves the job when GitHub prompts. Inspect the workflow result, the `vX.Y.Z` tag, the [GitHub Release notes](https://github.com/Azure/double/releases), and the next-development commit. The release tag points at the prepared source with the release version, not the next development version. When preparation needs no tracked edit, the tool tags the captured source directly; it does not create an empty release commit.
+6. If the `release` environment has required reviewers, one of them approves the job when GitHub prompts. Inspect the workflow result, the `vX.Y.Z` tag, the [GitHub Release notes](https://github.com/Azure/double/releases) and attached files, and the next-development commit. Download the published installer and archives, and check them against the release's `SHA256SUMS`:
+
+   ```shell
+   gh release download vX.Y.Z --repo Azure/double --dir published
+   cd published && sha256sum --check --strict SHA256SUMS
+   ```
+
+   The release tag points at the prepared source with the release version, not the next development version. When preparation needs no tracked edit, the tool tags the captured source directly; it does not create an empty release commit.
 
 The manifest supplies the release version; dispatching does not guess whether the release should be major, minor, or patch. A successful release prepares the next patch development version, so review that version before the next release.
 
@@ -63,7 +77,7 @@ An exit status of zero from the final comparison confirms that the attachment pr
 
 ## Validation and publication
 
-The release job and the [CI workflow](../.github/workflows/ci.yml) both use `ubuntu-24.04` runners and the same pinned Azure Linux 4 container image. Before checkout, the release job installs what checkout, the Cargo cache, and the release tool need: CA certificates, Git, `tar`, `gzip`, the C compiler and linker, and the C library development files. After checkout, it runs [xtask/ci/prepare.sh](../xtask/ci/prepare.sh), the same preparation script as CI. The script installs the remaining system packages and the pinned rustup, Rust toolchain, and cargo-deny. It then fetches the advisory database and the locked Cargo and Portal dependencies. The workflow then runs `cargo xtask ci` against the prepared source. A failed check stops publication. Unlike CI, the checks run as the container's root user with the network available.
+The release job and the [CI workflow](../.github/workflows/ci.yml) both use `ubuntu-24.04` runners and the same pinned Azure Linux 4 container image. Before checkout, the release job installs what checkout, the Cargo cache, the release tool, and the package command's download need: CA certificates, Git, `tar`, `gzip`, `jq`, `unzip`, the C compiler and linker, and the C library development files. After checkout, it runs [xtask/ci/prepare.sh](../xtask/ci/prepare.sh), the same preparation script as CI. The script installs the remaining system packages and the pinned rustup, Rust toolchain, and cargo-deny. It then fetches the advisory database and the locked Cargo and Portal dependencies. The workflow then runs `cargo xtask ci` against the prepared source. A failed check stops publication. Unlike CI, the checks run as the container's root user with the network available.
 
 Before it pushes, the tool uploads the prepared release files as a workflow artifact. A dry run stops after that upload. Retain the artifact for the original run and attempt when investigating a failure. Recovery checks the source commit, version, tag, and GitHub Release themselves; a previous run's status does not authorize skipping a step.
 
@@ -73,14 +87,24 @@ The following sequence separates local preparation from changes to the GitHub re
 sequenceDiagram
     actor Maintainer
     participant Actions as Release workflow
+    participant Mac as macOS job
+    participant Files as Release-files job
     participant Tool as rust-crate-release
     participant GitHub
     Maintainer->>Actions: Dispatch on default branch
+    Actions->>Mac: Build the macOS archive
+    Mac->>GitHub: Upload binary-aarch64-apple-darwin
+    Actions->>Files: Build and check the release files
+    Files->>GitHub: Download binary-aarch64-apple-darwin
+    Files->>Files: Build the Linux files, run artifact-check
+    Files->>GitHub: Upload release-files
     Actions->>Tool: Prepare version
     Tool->>GitHub: Generate PR-based notes for captured source
     GitHub-->>Tool: Return notes without creating a release
     Tool->>Tool: Retain notes for recovery
     Tool->>Tool: Validate prepared source
+    Tool->>GitHub: Download release-files
+    Tool->>Tool: Check the files against SHA256SUMS
     alt Preparation or validation fails
         Tool-->>Actions: Stop before publication
     else Dry run, the default, passes
@@ -89,10 +113,24 @@ sequenceDiagram
     else Real release (dry-run=false) passes
         Tool->>GitHub: Retain recovery evidence
         Tool->>GitHub: Push prepared source and tag
-        Tool->>GitHub: Create GitHub Release with notes
+        Tool->>GitHub: Create GitHub Release with notes and files
         Tool->>GitHub: Push next development version
     end
 ```
+
+## Release files
+
+The release workflow runs three jobs in order. Each job starts only when the one before it passes, so the release attaches only files that passed every check:
+
+1. `Build the macOS archive` runs on a `macos-26` runner, which has Apple silicon. It checks out the dispatched commit and runs `cargo xtask package --target aarch64-apple-darwin`. It unpacks the archive and checks that its `azure-double --version` prints the manifest's version. The runner image includes rustup, which installs the toolchain in [rust-toolchain.toml](../rust-toolchain.toml). The job uploads the archive as a workflow artifact named `binary-aarch64-apple-darwin`.
+2. `Build and check the release files` runs on an `ubuntu-24.04` runner. In the pinned Azure Linux 4 image, it runs [xtask/ci/prepare.sh](../xtask/ci/prepare.sh) and `cargo xtask package --include <macOS archive directory> --built-from <dispatched commit>`, which builds the Linux installer and archive, checks the macOS archive, and writes `SHA256SUMS` for the three files. On the runner, it runs [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check), which installs and runs the Linux files with Podman. A separate step runs `azure-double --version` from the unpacked Linux archive in the pinned image and compares it with the manifest's version. The job uploads the four files as a workflow artifact named `release-files`.
+3. `release` runs rust-crate-release in the Azure Linux 4 container. After it prepares the release source, it runs the `package-command` from the [release configuration](../rcr.toml). The command downloads `release-files` through the [GitHub REST API for artifacts](https://docs.github.com/en/rest/actions/artifacts), with the token that the release tool passes to it, into an empty `target/release-assets`. It builds nothing. The `assets` setting selects every file in that directory, and the release tool adds `azure-double-<version>.assets.json`, which lists their sizes and SHA-256 checksums. Its `artifact-check-command` checks that the files the release tool retained match `SHA256SUMS`, and that `SHA256SUMS` lists exactly the installer and the two archives of the release version.
+
+The files come from the dispatched commit, and the release tool releases the manifest's version from the same commit, because the workflow passes it no version. When preparation changes a version line, the release job's check stops the release, since the file names carry the old version.
+
+If you rerun only `release`, it downloads the existing `release-files` artifact from that run. Rerunning the build jobs replaces their earlier uploads. A new dispatch builds and checks new files.
+
+The macOS and release-files jobs run on dry runs too, so a dry run's `rcr-release` artifact holds the installer, both archives, and `SHA256SUMS`, the same four files as the run's `release-files` artifact. The `rcr-release` artifact also holds the release tool's inventory and recovery files.
 
 ## Recover a failed run
 

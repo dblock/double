@@ -8,14 +8,109 @@ on:
         type: boolean
         default: true
 
-permissions:
-  actions: read
-  contents: write
-  id-token: write
+permissions: {}
 
 jobs:
+  macos-archive:
+    name: Build the macOS archive
+    # The other jobs need this job, so they skip when it skips. A fork may run a dry run on its
+    # default branch, to rehearse a change to this workflow before it merges.
+    if: (github.repository == 'Azure/double' || inputs.dry-run) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: macos-26
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the dispatched commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The runner image includes rustup, which installs the toolchain in rust-toolchain.toml.
+      - name: Build the aarch64-apple-darwin archive
+        run: cargo xtask package --target aarch64-apple-darwin --out-dir "$RUNNER_TEMP/package"
+
+      - name: Check that the archived azure-double prints the release version
+        run: |
+          version=$(cargo metadata --format-version 1 --no-deps | jq --raw-output '.packages[] | select(.name == "azure-double") | .version')
+          mkdir "$RUNNER_TEMP/extracted"
+          tar -xzf "$RUNNER_TEMP/package/azure-double-$version-aarch64-apple-darwin.tar.gz" -C "$RUNNER_TEMP/extracted" --strip-components=1
+          printed=$("$RUNNER_TEMP/extracted/bin/azure-double" --version)
+          echo "$printed"
+          test "$printed" = "azure-double $version"
+
+      - name: Upload the archive for the release-files job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-aarch64-apple-darwin
+          path: ${{ runner.temp }}/package/*.tar.gz
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
+  release-files:
+    name: Build and check the release files
+    needs: macos-archive
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      IMAGE_FILE: xtask/ci/azure-linux-image
+    steps:
+      - name: Check out the dispatched commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the macOS archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-aarch64-apple-darwin
+          path: ${{ runner.temp }}/include
+
+      # Builds in the pinned Azure Linux 4 image, which CI and the release job use, so the Linux
+      # executable links against that image's C library. The dispatched commit is the release
+      # source, because the workflow passes no version to the release tool.
+      - name: Build the Linux files and add the macOS archive
+        run: |
+          podman run --rm --volume "$GITHUB_WORKSPACE:/double" --volume "$RUNNER_TEMP:/runner-temp" \
+            --workdir /double --env PORTAL=false --env GITHUB_SHA "$(cat "$IMAGE_FILE")" bash -euo pipefail -c '
+              bash xtask/ci/prepare.sh system tools
+              export PATH="$HOME/.cargo/bin:$PATH"
+              cargo xtask package --include /runner-temp/include --built-from "$GITHUB_SHA" --out-dir /runner-temp/release-files'
+
+      # The runner image includes Podman and rustup. artifact-check installs and runs the Linux
+      # files in the pinned image with no network, and checks the contents of the macOS archive.
+      - name: Run cargo xtask artifact-check
+        run: cargo xtask artifact-check --dir "$RUNNER_TEMP/release-files"
+
+      # artifact-check runs the installed CLI, so this step also runs the one in the Linux archive.
+      - name: Check that the archived Linux azure-double prints the release version
+        run: |
+          version=$(cargo metadata --format-version 1 --no-deps | jq --raw-output '.packages[] | select(.name == "azure-double") | .version')
+          mkdir "$RUNNER_TEMP/extracted"
+          tar -xzf "$RUNNER_TEMP/release-files/azure-double-$version-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP/extracted" --strip-components=1
+          printed=$(podman run --rm --network none --volume "$RUNNER_TEMP/extracted:/extracted:ro" "$(cat "$IMAGE_FILE")" /extracted/bin/azure-double --version)
+          echo "$printed"
+          test "$printed" = "azure-double $version"
+          (cd "$RUNNER_TEMP/release-files" && sha256sum --check --strict SHA256SUMS)
+
+      # The release job's package command downloads these files by name and attaches them
+      # unchanged, after it checks them against SHA256SUMS.
+      - name: Upload the checked files for the release job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/release-files/*
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
   release:
-    if: github.repository == 'Azure/double' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: release-files
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
     uses: dblock/rust-crate-release/.github/workflows/release.yml@2273ef5f1d131a59772920b94d008fcbc3b964ef # v0.3.0
     with:
       tool-ref: 2273ef5f1d131a59772920b94d008fcbc3b964ef
@@ -24,8 +119,9 @@ jobs:
       # xtask/ci/azure-linux-image, and cargo xtask dev-container-pins checks the copy.
       runs-on: ubuntu-24.04
       container: mcr.microsoft.com/azurelinux/core:4-2026120601@sha256:a240a9f782f535099cbf4d60d0e5876914c225d17d5953928cd0b32e826644d5
-      # Runs before checkout, so it installs only what checkout, the Cargo cache, and the release
-      # tool's build need. The setup command then installs the rest from xtask/ci/prepare.sh.
-      system-setup-command: '["tdnf", "install", "-y", "ca-certificates", "gcc", "git", "glibc-devel", "gzip", "tar"]'
+      # Runs before checkout, so it installs only what checkout, the Cargo cache, the release
+      # tool's build, and the package command's download need. The setup command then installs
+      # the rest from xtask/ci/prepare.sh.
+      system-setup-command: '["tdnf", "install", "-y", "ca-certificates", "gcc", "git", "glibc-devel", "gzip", "jq", "tar", "unzip"]'
       setup-command: '["bash", "xtask/ci/prepare.sh", "system", "tools"]'
       dry-run: ${{ inputs.dry-run }}
