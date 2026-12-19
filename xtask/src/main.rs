@@ -71,9 +71,10 @@ Tasks:
                  --check fails when either committed file is stale
   package        Build the release installer, archive, and SHA256SUMS in
                  target/package, or in --out-dir <directory>.
-                 --target aarch64-apple-darwin builds only the macOS archive
-                 and SHA256SUMS, and --include <directory> --built-from
-                 <commit> adds it to the Linux build
+                 --target aarch64-apple-darwin or x86_64-pc-windows-msvc
+                 builds only that target's archive and SHA256SUMS, and
+                 --include <directory> --built-from <commit> adds both
+                 archives to the Linux build
   portal-assets  Build the static portal in portal/dist. --check builds it
                  and fails naming any file it adds, removes, or changes,
                  leaving portal/dist as it found it either way

@@ -67,6 +67,23 @@ azure-double 0.1.0
 
 To run it by name, copy `bin/azure-double` into a directory on your `PATH`. [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check) checks the files in the macOS archive but doesn't run its executable.
 
+## Run the CLI on Windows
+
+On an x86-64 Windows machine, `cargo xtask package --target x86_64-pc-windows-msvc` builds `azure-double-<version>-x86_64-pc-windows-msvc.zip`, which holds the same files as the Linux archive, with the executable built for Windows, and a `SHA256SUMS` that lists it, in `target\package`, as [Development tasks](xtask.md#cargo-xtask-package) describes. The executable isn't signed with an [Authenticode](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/authenticode) certificate, so `SHA256SUMS` is how you check that the archive is the one that was built. In [PowerShell](https://learn.microsoft.com/en-us/powershell/scripting/overview), from the folder that holds both files, check the archive against `SHA256SUMS`, unpack it, and run `azure-double.exe` from the folder it creates. Replace `0.1.0` in the commands below with the version you built:
+
+```powershell
+& {
+    $ErrorActionPreference = "Stop"
+    $name = "azure-double-0.1.0-x86_64-pc-windows-msvc.zip"
+    $listed = (Select-String -Path SHA256SUMS -SimpleMatch "  $name").Line.Split(" ")[0]
+    if ((Get-FileHash -Algorithm SHA256 $name).Hash -ne $listed) { throw "$name doesn't match SHA256SUMS." }
+    Expand-Archive $name -DestinationPath .
+    .\azure-double-0.1.0-x86_64-pc-windows-msvc\bin\azure-double.exe --version
+}
+```
+
+[`Get-FileHash`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/get-filehash) prints uppercase hexadecimal, and PowerShell's `-ne` ignores case. The commands run as one block, which stops at the first error. When the archive is damaged or isn't the one that `SHA256SUMS` lists, the block stops with `doesn't match SHA256SUMS` before anything is unpacked: delete both files and build them again with `cargo xtask package --target x86_64-pc-windows-msvc`. [`Expand-Archive`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.archive/expand-archive) unpacks the archive into a folder named like it. The last command prints `azure-double 0.1.0`. To run it by name, add the `bin` folder to your `PATH`. The archive holds the same `LICENSE` and `THIRD-PARTY-NOTICES.txt` under `share\doc\azure-double`. [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check) checks the files in the Windows archive but doesn't run its executable. The `windows` job in [continuous integration](../CONTRIBUTING.md#continuous-integration) builds the archive and runs these checks on each pull request.
+
 ## Build the CLI
 
 The [Rust workspace](../CONTRIBUTING.md#build-and-check-the-rust-workspace) builds the executable. From the repository root:

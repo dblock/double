@@ -115,9 +115,10 @@ jobs:
           podman run --detach --name "$PREPARE" --volume "$HOME_VOLUME:/home/dev" "$base" sleep infinity
           podman exec --interactive --env PORTAL=false "$PREPARE" bash -s system < xtask/ci/prepare.sh
           # artifact-check drives the runner's engine through its socket, so the test needs only
-          # the remote client, named podman as the test expects.
+          # the remote client, named podman as the test expects. The test writes a Windows
+          # archive with zip, as if another machine built it.
           podman exec "$PREPARE" bash -euo pipefail -c '
-            tdnf install -y podman-remote
+            tdnf install -y podman-remote zip
             tdnf clean all
             ln -s /usr/bin/podman-remote /usr/local/bin/podman
             useradd --no-create-home --uid 1000 --shell /bin/bash dev
@@ -224,7 +225,7 @@ jobs:
         run: bash -euo pipefail -c "$CHECK"
 
   windows:
-    name: windows (build, Clippy, and tests)
+    name: windows (build, Clippy, tests, and archive)
     runs-on: windows-2025
     env:
       CARGO_INCREMENTAL: 0
@@ -277,6 +278,26 @@ jobs:
       # Clippy also checks the code that only Windows builds. The tests run with the network on.
       - name: Build the workspace, run the tests, and run Clippy
         run: cargo xtask ci --steps build,test,clippy
+
+      - name: Build the x86_64-pc-windows-msvc archive
+        run: cargo xtask package --target x86_64-pc-windows-msvc --out-dir "$RUNNER_TEMP/package"
+
+      # The same commands as the Windows section of docs/install-cli.md, with the version that
+      # the manifest has.
+      - name: Check the archive against SHA256SUMS and run its azure-double.exe
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).packages |
+            Where-Object name -eq "azure-double" | ForEach-Object version
+          Set-Location "$env:RUNNER_TEMP\package"
+          $name = "azure-double-$version-x86_64-pc-windows-msvc.zip"
+          $listed = (Select-String -Path SHA256SUMS -SimpleMatch "  $name").Line.Split(" ")[0]
+          if ((Get-FileHash -Algorithm SHA256 $name).Hash -ne $listed) { throw "$name doesn't match SHA256SUMS." }
+          Expand-Archive $name -DestinationPath . -ErrorAction Stop
+          $printed = & ".\azure-double-$version-x86_64-pc-windows-msvc\bin\azure-double.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "azure-double.exe exited with $LASTEXITCODE." }
+          $printed
+          if ($printed -cne "azure-double $version") { throw "azure-double.exe printed $printed, not azure-double $version." }
 
   portal-browser-tests:
     name: Check the built portal pages

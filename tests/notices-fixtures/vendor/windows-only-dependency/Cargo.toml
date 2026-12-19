@@ -1,8 +1,0 @@
-[package]
-name = "windows-only-dependency"
-version = "0.1.0"
-description = "A crate used only on Windows, which the release targets exclude"
-edition = "2024"
-license = "MIT"
-repository = "https://example.com/windows-only-dependency"
-publish = false
