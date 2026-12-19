@@ -35,7 +35,7 @@ The image needs no network when it runs: the services are in the executable, and
 
 Each GitHub Release of Azure Double holds the image for each Linux architecture: `azure-double-<version>-linux-amd64.tar.gz` for x86-64 and `azure-double-<version>-linux-arm64.tar.gz` for arm64. Each file is the image that the Containerfile above builds around the release's static executable for that architecture, saved with `podman save --format docker-archive` and compressed with gzip. Inside, the image is named `localhost/azure-double:<version>`. The release doesn't push the image to a registry.
 
-Download the file for your machine's architecture and `SHA256SUMS` from the release. A Mac with Apple silicon runs arm64 Linux containers, so it uses the arm64 file. Set the version you downloaded and your architecture once, then check the file before you load it:
+Download the file for your machine's architecture and `SHA256SUMS` from the release. On a Mac, start your container engine before you load the image. For Podman, run `podman machine init` once, then `podman machine start`, as [Podman's macOS guide](https://podman.io/docs/installation#macos) describes. For Docker, start Docker Desktop. A Mac with Apple silicon runs arm64 Linux containers, so it uses the arm64 file, and an Intel Mac uses the amd64 file. Set the version you downloaded and your architecture once, then check the file before you load it:
 
 ```shell
 version=1.2.3
