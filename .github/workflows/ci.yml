@@ -223,6 +223,61 @@ jobs:
           CHECK: ${{ matrix.entry.command }}
         run: bash -euo pipefail -c "$CHECK"
 
+  windows:
+    name: windows (build, Clippy, and tests)
+    runs-on: windows-2025
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    defaults:
+      run:
+        # Git for Windows' Bash, which the runner image includes.
+        shell: bash
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The xtask tests build the portal, as the cargo xtask ci job does with the Node.js major
+      # version and the portal packages that xtask/ci/prepare.sh installs.
+      - name: Read the Node.js version that xtask/ci/prepare.sh installs
+        id: node
+        run: |
+          major=$(sed -n 's/^NODE_MAJOR=//p' xtask/ci/prepare.sh)
+          if ! [[ $major =~ ^[0-9]+$ ]]; then
+            echo "Can't read NODE_MAJOR from xtask/ci/prepare.sh." >&2
+            exit 1
+          fi
+          echo "major=$major" >> "$GITHUB_OUTPUT"
+
+      - name: Install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ steps.node.outputs.major }}
+
+      - name: Install the portal's locked packages
+        run: bash xtask/ci/prepare.sh portal-packages
+
+      # Installs the cargo-deny version pinned in xtask/ci/prepare.sh, using its published
+      # lockfile.
+      - name: Install cargo-deny and its advisory database
+        run: |
+          cargo install --locked --version "$(sed -n 's/^CARGO_DENY_VERSION=//p' xtask/ci/prepare.sh)" cargo-deny
+          cargo deny fetch db
+
+      # On Windows, the guide check runs its commands in the bash.exe that WSL provides, which
+      # Windows finds before any bash on PATH, and the runner image has no WSL distribution.
+      - name: Install a WSL distribution for the guide check
+        uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Debian-13
+
+      # The runner image includes rustup, which installs the toolchain in rust-toolchain.toml.
+      # Clippy also checks the code that only Windows builds. The tests run with the network on.
+      - name: Build the workspace, run the tests, and run Clippy
+        run: cargo xtask ci --steps build,test,clippy
+
   portal-browser-tests:
     name: Check the built portal pages
     runs-on: ubuntu-24.04
