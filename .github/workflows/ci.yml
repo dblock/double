@@ -223,6 +223,53 @@ jobs:
           CHECK: ${{ matrix.entry.command }}
         run: bash -euo pipefail -c "$CHECK"
 
+  hold-block:
+    name: hold the block for 25 minutes
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - name: Block outbound traffic
+        shell: pwsh
+        run: |
+          $github = ([Net.Dns]::GetHostAddresses("github.com") | Where-Object AddressFamily -eq InterNetwork)[0]
+          $agents = "Runner.Listener", "Runner.Worker", "hosted-compute-agent", "provjobd*", "WaAppAgent", "WindowsAzureGuestAgent"
+          foreach ($path in (Get-Process -Name $agents -ErrorAction SilentlyContinue).Path | Sort-Object -Unique) {
+            try {
+              New-NetFirewallRule -DisplayName "Allow $path" -Direction Outbound -Action Allow -Program $path -ErrorAction Stop | Out-Null
+              "Allowed $path"
+            } catch { "Can't allow ${path}: $_" }
+          }
+          New-NetFirewallRule -DisplayName "Allow DNS lookups" -Direction Outbound -Action Allow -Protocol UDP -RemotePort 53 -Service Dnscache | Out-Null
+          Set-NetFirewallProfile -All -Enabled True -DefaultOutboundAction Block
+          function Connect-Probe($address, $port) {
+            $client = [Net.Sockets.TcpClient]::new()
+            try { $client.Connect($address, $port); "Connected" }
+            catch [Net.Sockets.SocketException] { $_.Exception.SocketErrorCode.ToString() }
+            finally { $client.Dispose() }
+          }
+          $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          $probes = [ordered]@{
+            "192.0.2.1:80" = Connect-Probe "192.0.2.1" 80
+            "github.com ($github):443" = Connect-Probe $github 443
+            "loopback:$($listener.LocalEndpoint.Port)" = Connect-Probe ([Net.IPAddress]::Loopback) $listener.LocalEndpoint.Port
+          }
+          $listener.Stop()
+          $probes.GetEnumerator() | ForEach-Object { "$($_.Key): $($_.Value)" }
+          if (@($probes.Values)[0] -ne "AccessDenied" -or @($probes.Values)[1] -ne "AccessDenied" -or @($probes.Values)[2] -ne "Connected") {
+            throw "Isolation check failed: outbound connections must be refused and loopback must connect."
+          }
+          "Isolation check passed."
+
+      - name: Hold the block
+        shell: pwsh
+        run: 1..25 | ForEach-Object { Start-Sleep 60; "minute $_" }
+
+      - name: Allow outbound traffic again
+        if: always()
+        shell: pwsh
+        run: Set-NetFirewallProfile -All -DefaultOutboundAction Allow
+
   windows:
     name: windows (build, Clippy, and tests)
     runs-on: windows-2025
