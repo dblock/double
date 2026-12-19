@@ -7,12 +7,13 @@
 //! works where `tar` and `gzip` aren't installed.
 //!
 //! Without `--target`, the task builds for [`release::LOCAL_TARGET`], linked against the build
-//! machine's C library. `--target` [`release::STATIC_TARGET`] builds a static Linux executable,
-//! and needs musl's C compiler. With a target that isn't Linux, the task builds only the archive
-//! for it, on a machine of that target. `--include` adds those archives to the build of the
-//! release's Linux target, the first in [`release::TARGETS`], after checking them. `--built-from <commit>` checks that
-//! the working tree matches `HEAD`, and that `HEAD` differs from the commit that the caller says
-//! built those archives only in release version lines.
+//! machine's C library. `--target` with one of [`release::STATIC_TARGETS`] builds a static Linux
+//! executable on a machine of that architecture, and needs musl's C compiler. With a target that
+//! isn't Linux, the task builds only the archive for it, on a machine of that target.
+//! `--include` adds the files of the other release targets to the build of the first one in
+//! [`release::TARGETS`], after checking them. `--built-from <commit>` checks that the working
+//! tree matches `HEAD`, and that `HEAD` differs from the commit that the caller says built those
+//! files only in release version lines.
 
 mod archive;
 mod built_from;
@@ -35,8 +36,11 @@ use crate::{cargo, notices, release, workspace_root};
 pub const PACKAGE: &str = release::PACKAGES[0];
 /// The target the task builds without `--target`.
 pub const DEFAULT_TARGET: &str = release::LOCAL_TARGET;
-/// The Linux targets, whose builds also write the installer: the static one and the local one.
-pub const LINUX_TARGETS: [&str; 2] = [release::STATIC_TARGET, release::LOCAL_TARGET];
+/// The Linux targets, whose builds also write the installer: the static ones and the local one.
+pub const LINUX_TARGETS: [&str; release::STATIC_TARGETS.len() + 1] = {
+    let [x86_64, arm64] = release::STATIC_TARGETS;
+    [x86_64, arm64, release::LOCAL_TARGET]
+};
 /// The checksum file beside the artifacts.
 pub const SUMS: &str = "SHA256SUMS";
 
@@ -133,9 +137,19 @@ fn u64_at(bytes: &[u8], at: usize) -> Option<usize> {
     usize::try_from(u64::from_le_bytes(field)).ok()
 }
 
-/// Whether `bytes` is a 64-bit little-endian ELF file for x86-64.
-fn is_x86_64_elf(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"\x7fELF\x02\x01") && u16_at(bytes, 18) == Some(0x3e)
+/// The ELF machine number of the Linux `target`'s CPU: `EM_AARCH64` for arm64, `EM_X86_64`
+/// otherwise.
+fn elf_machine(target: &str) -> u16 {
+    if target.starts_with("aarch64-") {
+        0xb7
+    } else {
+        0x3e
+    }
+}
+
+/// Whether `bytes` is a 64-bit little-endian ELF file for the CPU of the Linux `target`.
+fn is_elf_for(target: &str, bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x7fELF\x02\x01") && u16_at(bytes, 18) == Some(elf_machine(target))
 }
 
 /// Whether the ELF file `bytes` loads shared libraries when it starts: whether it names a program
@@ -207,13 +221,14 @@ fn loads_shared_libraries(bytes: &[u8]) -> Option<bool> {
 }
 
 /// Whether `bytes` is an executable for `target`, by its format and the machine it names: a
-/// 64-bit Mach-O file for arm64 on macOS, or an ELF file for x86-64 otherwise. For a static
-/// target, the ELF file must also load no shared library.
+/// 64-bit Mach-O file for arm64 on macOS, or an ELF file for the target's CPU, arm64 or x86-64,
+/// on Linux. For a static target, the ELF file must also load no shared library.
 fn is_executable_for(target: &str, bytes: &[u8]) -> bool {
     if target.contains("-apple-") {
         u32_at(bytes, 0) == Some(0xfeed_facf) && u32_at(bytes, 4) == Some(0x0100_000c)
     } else {
-        is_x86_64_elf(bytes) && (!is_static(target) || loads_shared_libraries(bytes) == Some(false))
+        is_elf_for(target, bytes)
+            && (!is_static(target) || loads_shared_libraries(bytes) == Some(false))
     }
 }
 
@@ -222,7 +237,7 @@ fn executable_problem(name: &str, target: &str, bytes: &[u8]) -> Option<String> 
     if is_executable_for(target, bytes) {
         None
     } else if is_static(target)
-        && is_x86_64_elf(bytes)
+        && is_elf_for(target, bytes)
         && loads_shared_libraries(bytes) == Some(true)
     {
         Some(format!(
@@ -325,7 +340,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
         (Some(dir), Some(commit)) if target == release::TARGETS[0] => Some((dir, commit)),
         (Some(_), Some(_)) => {
             return Err(format!(
-                "--include works only for {}, the release's Linux target.",
+                "--include works only for {}, the first release target.",
                 release::TARGETS[0]
             ));
         }
@@ -356,7 +371,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error
         Some(musl_compiler(
             &target,
             |name| std::env::var_os(name),
-            &MUSL_COMPILERS,
+            &musl_compilers(&target),
         )?)
     } else {
         None
@@ -442,9 +457,13 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error
 }
 
 /// The C compilers that the `cc` crate looks for, in its order, when it builds the C code of ring
-/// and aws-lc-sys for `x86_64-unknown-linux-musl`. Without one, it falls back to the build
-/// machine's compiler, whose GNU C headers don't match musl, and the link fails.
-const MUSL_COMPILERS: [&str; 2] = ["x86_64-linux-musl-gcc", "musl-gcc"];
+/// and aws-lc-sys for the static `target`, such as `x86_64-linux-musl-gcc` and `musl-gcc` for
+/// `x86_64-unknown-linux-musl`. Without one, it falls back to the build machine's compiler, whose
+/// GNU C headers don't match musl, and the link fails.
+fn musl_compilers(target: &str) -> [String; 2] {
+    let arch = target.split('-').next().unwrap_or_default();
+    [format!("{arch}-linux-musl-gcc"), "musl-gcc".to_owned()]
+}
 
 /// Returns the C compiler for the static `target`, and fails unless it runs, so the build stops
 /// before it starts rather than at its last link. `lookup` reads an environment variable. When
@@ -456,7 +475,7 @@ const MUSL_COMPILERS: [&str; 2] = ["x86_64-linux-musl-gcc", "musl-gcc"];
 fn musl_compiler(
     target: &str,
     lookup: impl Fn(&str) -> Option<OsString>,
-    candidates: &[&str],
+    candidates: &[String],
 ) -> Result<String, String> {
     let current_dir = std::env::current_dir().unwrap_or_default();
     let runs = |compiler: &str| {
@@ -490,7 +509,7 @@ fn musl_compiler(
     candidates
         .iter()
         .find(|candidate| runs(candidate))
-        .map(|candidate| (*candidate).to_owned())
+        .cloned()
         .ok_or_else(|| {
             format!(
                 "Building for {target} needs musl's C compiler, {}, on PATH. Run `bash \
@@ -548,9 +567,11 @@ fn others_in(dir: &Path, names: &[String]) -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// Reads the archive of each release target other than the Linux one from `dir`, and checks that it is
-/// this version's archive for its target and ships this build's `license` and `notices`. Any
-/// other `.tar.gz` file in `dir` fails, so an archive of another version can't go unnoticed.
+/// Reads the files of each release target after the first from `dir`: its archive, and the
+/// installer of a Linux one. Checks that each archive is this version's archive for its target and
+/// ships this build's `license` and `notices`, and that each installer is the one this task
+/// writes for the files of its archive. Any other `.tar.gz` or `-install.sh` file in `dir` fails,
+/// so a file of another version can't go unnoticed.
 fn included(
     dir: &Path,
     version: &str,
@@ -560,47 +581,91 @@ fn included(
     let others = &release::TARGETS[1..];
     let names: Vec<String> = others
         .iter()
-        .map(|target| archive_name(version, target))
+        .filter(|target| has_installer(target))
+        .map(|target| installer_name(version, target))
+        .chain(others.iter().map(|target| archive_name(version, target)))
         .collect();
     let listing =
         fs::read_dir(dir).map_err(|error| format!("could not read {}: {error}", dir.display()))?;
     for entry in listing {
         let name = entry?.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".tar.gz") && !names.contains(&name) {
+        if (name.ends_with(".tar.gz") || name.ends_with("-install.sh")) && !names.contains(&name) {
             return Err(format!(
-                "{} holds {name}, which is not the archive of {PACKAGE} {version} for {}.",
+                "{} holds {name}, which is not a file of {PACKAGE} {version} for {}.",
                 dir.display(),
                 others.join(" or ")
             )
             .into());
         }
     }
-    let mut archives = Vec::new();
-    for (target, name) in others.iter().zip(names) {
-        let path = dir.join(&name);
-        let bytes = fs::read(&path)
-            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-        let docs = check_archive(&name, &bytes, version, target)?;
-        if docs.license != license || docs.notices != notices {
+    let read = |name: &str| {
+        let path = dir.join(name);
+        fs::read(&path).map_err(|error| format!("could not read {}: {error}", path.display()))
+    };
+    let mut files = Vec::new();
+    for target in others {
+        let name = archive_name(version, target);
+        let bytes = read(&name)?;
+        let contents = check_archive(&name, &bytes, version, target)?;
+        if contents.license != license || contents.notices != notices {
             return Err(format!(
                 "{name} ships another LICENSE or THIRD-PARTY-NOTICES.txt than this build."
             )
             .into());
         }
-        archives.push((name, bytes));
+        if has_installer(target) {
+            let installer = installer_name(version, target);
+            let installer_bytes = read(&installer)?;
+            check_installer(&installer, &installer_bytes, version, target, contents)?;
+            files.push((installer, installer_bytes));
+        }
+        files.push((name, bytes));
     }
-    Ok(archives)
+    Ok(files)
 }
 
-/// The license and notices an archive ships beside its executable.
-pub struct Docs {
+/// The files an archive ships: its executable, license, and notices.
+pub struct Contents {
+    pub executable: Vec<u8>,
     pub license: Vec<u8>,
     pub notices: Vec<u8>,
 }
 
+/// Checks that `bytes`, the file `name`, is the installer that this task writes for `version` and
+/// `target` with `contents`, the files of that target's archive, byte for byte. A machine of
+/// another architecture can run the installer but not the executable it installs, so this check
+/// shows that the installer carries the files of the checked archive.
+///
+/// # Errors
+///
+/// Returns an error naming the file when it differs from that installer.
+pub fn check_installer(
+    name: &str,
+    bytes: &[u8],
+    version: &str,
+    target: &str,
+    contents: Contents,
+) -> Result<(), Box<dyn Error>> {
+    let Contents {
+        executable,
+        license,
+        notices,
+    } = contents;
+    if installer(version, target, &files(executable, license, notices))? == bytes {
+        Ok(())
+    } else {
+        Err(format!(
+            "{name} is not the installer that {PACKAGE} {version} for {target} has for the files \
+             of {}.",
+            archive_name(version, target)
+        )
+        .into())
+    }
+}
+
 /// Checks that `bytes`, the file `name`, holds exactly the entries that this task writes in the
-/// archive of `version` for `target`, with an executable for that target, and returns the
-/// license and notices it ships.
+/// archive of `version` for `target`, with an executable for that target, and returns the files
+/// it ships.
 ///
 /// # Errors
 ///
@@ -611,7 +676,7 @@ pub fn check_archive(
     bytes: &[u8],
     version: &str,
     target: &str,
-) -> Result<Docs, Box<dyn Error>> {
+) -> Result<Contents, Box<dyn Error>> {
     let entries = archive::entries(bytes)
         .map_err(|error| format!("{name} is not a tar.gz archive: {error}"))?;
     let stem = stem(version, target);
@@ -641,7 +706,8 @@ pub fn check_archive(
     if let Some(problem) = executable_problem(name, target, &data(0)) {
         return Err(problem.into());
     }
-    Ok(Docs {
+    Ok(Contents {
+        executable: data(0),
         license: data(1),
         notices: data(2),
     })
@@ -930,6 +996,19 @@ pub(crate) fn test_archive(
     archive(&stem(version, target), &files).expect("the archive is written")
 }
 
+/// The installer this task writes for `version` and `target` with the given file contents.
+#[cfg(test)]
+pub(crate) fn test_installer(
+    version: &str,
+    target: &str,
+    executable: &[u8],
+    license: &[u8],
+    notices: &[u8],
+) -> Vec<u8> {
+    let files = files(executable.to_vec(), license.to_vec(), notices.to_vec());
+    installer(version, target, &files).expect("the installer is written")
+}
+
 /// The headers of an executable for `target`, as [`is_executable_for`] reads them.
 #[cfg(test)]
 pub(crate) fn test_executable(target: &str) -> Vec<u8> {
@@ -944,7 +1023,7 @@ pub(crate) fn test_executable(target: &str) -> Vec<u8> {
         let mut bytes = vec![0; 0x40 + 56];
         bytes[..6].copy_from_slice(b"\x7fELF\x02\x01");
         bytes[16..18].copy_from_slice(&2_u16.to_le_bytes());
-        bytes[18..20].copy_from_slice(&0x3e_u16.to_le_bytes());
+        bytes[18..20].copy_from_slice(&elf_machine(target).to_le_bytes());
         bytes[0x20..0x28].copy_from_slice(&0x40_u64.to_le_bytes());
         bytes[0x36..0x38].copy_from_slice(&56_u16.to_le_bytes());
         bytes[0x38..0x3a].copy_from_slice(&1_u16.to_le_bytes());
@@ -1269,14 +1348,18 @@ mod tests {
         // TARGET_CC and CC don't count: the build names the checked compiler in CC_<target>.
         for variable in ["TARGET_CC", "CC"] {
             assert_eq!(
-                musl_compiler(musl, with(variable, &missing), &[&missing, &compiler]),
+                musl_compiler(
+                    musl,
+                    with(variable, &missing),
+                    &[missing.clone(), compiler.clone()]
+                ),
                 Ok(compiler.clone())
             );
         }
         let missing_through_wrapper = format!("{} {missing}", wrapper.display());
         for value in [missing.as_str(), "", missing_through_wrapper.as_str()] {
             assert_eq!(
-                musl_compiler(musl, named(value), &[&compiler]),
+                musl_compiler(musl, named(value), std::slice::from_ref(&compiler)),
                 Err(format!(
                     "CC_x86_64_unknown_linux_musl names {value:?}, and `{value} --version` \
                      doesn't run. Name a C compiler for musl there, or unset it to use {compiler}."
@@ -1284,12 +1367,23 @@ mod tests {
             );
         }
         assert_eq!(
-            musl_compiler(musl, |_| None, &[&missing]),
+            musl_compiler(musl, |_| None, std::slice::from_ref(&missing)),
             Err(format!(
                 "Building for x86_64-unknown-linux-musl needs musl's C compiler, {missing}, on \
                  PATH. Run `bash xtask/ci/prepare.sh musl` after the tools step to build musl and \
                  install it."
             ))
+        );
+    }
+
+    #[test]
+    fn each_static_target_looks_for_the_musl_compiler_of_its_architecture() {
+        assert_eq!(
+            release::STATIC_TARGETS.map(musl_compilers),
+            [
+                ["x86_64-linux-musl-gcc", "musl-gcc"].map(str::to_owned),
+                ["aarch64-linux-musl-gcc", "musl-gcc"].map(str::to_owned),
+            ]
         );
     }
 
@@ -1362,13 +1456,13 @@ mod tests {
     fn only_the_linux_targets_have_an_installer() {
         assert_eq!(
             release::BUILD_TARGETS.map(has_installer),
-            [true, true, false]
+            [true, true, true, false]
         );
         assert_eq!(
-            installer_name("1.2.3", "x86_64-unknown-linux-musl"),
-            "azure-double-1.2.3-x86_64-unknown-linux-musl-install.sh"
+            installer_name("1.2.3", "aarch64-unknown-linux-musl"),
+            "azure-double-1.2.3-aarch64-unknown-linux-musl-install.sh"
         );
-        assert!(is_static("x86_64-unknown-linux-musl"));
+        assert_eq!(release::STATIC_TARGETS.map(is_static), [true, true]);
         assert!(!is_static(DEFAULT_TARGET));
     }
 
@@ -1418,7 +1512,8 @@ mod tests {
             parse(args(&["--target", "riscv64gc-unknown-linux-gnu"])),
             Err(
                 "--target must be one of x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl, \
-                 aarch64-apple-darwin, not riscv64gc-unknown-linux-gnu."
+                 aarch64-unknown-linux-musl, aarch64-apple-darwin, not \
+                 riscv64gc-unknown-linux-gnu."
                     .to_owned()
             )
         );
@@ -1440,7 +1535,7 @@ mod tests {
                     "abc123"
                 ])),
                 Err(format!(
-                    "--include works only for {}, the release's Linux target.",
+                    "--include works only for {}, the first release target.",
                     release::TARGETS[0]
                 ))
             );
@@ -1466,10 +1561,14 @@ mod tests {
                 b"license",
                 b"notices",
             );
-            let docs = check_archive(&name, &bytes, "1.2.3", target).expect("the archive");
+            let contents = check_archive(&name, &bytes, "1.2.3", target).expect("the archive");
             assert_eq!(
-                (docs.license.as_slice(), docs.notices.as_slice()),
-                (&b"license"[..], &b"notices"[..])
+                (
+                    contents.executable,
+                    contents.license.as_slice(),
+                    contents.notices.as_slice()
+                ),
+                (test_executable(target), &b"license"[..], &b"notices"[..])
             );
         }
         let mac = test_archive(
@@ -1714,46 +1813,99 @@ mod tests {
         assert_eq!(fs::read_to_string(&target).expect("kept"), "kept");
     }
 
+    /// Writes the files that `cargo xtask package` writes for `target` and `version` into `dir`,
+    /// with a stand-in executable, and returns each file's name and bytes, the installer first.
+    fn write_target(dir: &Path, version: &str, target: &str, notices: &[u8]) -> Vec<Artifact> {
+        let files = files(test_executable(target), b"l".to_vec(), notices.to_vec());
+        let mut written = Vec::new();
+        if has_installer(target) {
+            let bytes = installer(version, target, &files).expect("the installer");
+            written.push((installer_name(version, target), bytes));
+        }
+        let bytes = archive(&stem(version, target), &files).expect("the archive");
+        written.push((archive_name(version, target), bytes));
+        for (name, bytes) in &written {
+            fs::write(dir.join(name), bytes).expect("the file is written");
+        }
+        written
+    }
+
     #[test]
-    fn included_reads_the_archive_of_each_other_target() {
+    fn included_reads_the_files_of_each_other_target() {
         let scratch = Scratch::new("included");
-        let write = |version: &str, target: &str, notices: &[u8]| {
-            let bytes = test_archive(version, target, &test_executable(target), b"l", notices);
-            fs::write(scratch.0.join(archive_name(version, target)), &bytes)
-                .expect("the archive is written");
-            bytes
-        };
         let error = |notices: &[u8]| {
             included(&scratch.0, "1.2.3", b"l", notices)
-                .expect_err("the archives are refused")
+                .expect_err("the files are refused")
                 .to_string()
         };
+        let arm64 = write_target(&scratch.0, "1.2.3", release::STATIC_ARM64_TARGET, b"n");
         assert!(
             error(b"n").starts_with("could not read "),
             "the macOS archive is missing"
         );
 
-        let mac = write("1.2.3", "aarch64-apple-darwin", b"n");
+        let mac = write_target(&scratch.0, "1.2.3", release::MACOS_TARGET, b"n");
         fs::write(scratch.0.join(SUMS), "not an archive").expect("another file is written");
         assert_eq!(
-            included(&scratch.0, "1.2.3", b"l", b"n").expect("the archives"),
-            [(archive_name("1.2.3", "aarch64-apple-darwin"), mac)]
+            included(&scratch.0, "1.2.3", b"l", b"n").expect("the files"),
+            [arm64.clone(), mac].concat()
         );
         assert_eq!(
             error(b"other notices"),
-            "azure-double-1.2.3-aarch64-apple-darwin.tar.gz ships another LICENSE or \
+            "azure-double-1.2.3-aarch64-unknown-linux-musl.tar.gz ships another LICENSE or \
              THIRD-PARTY-NOTICES.txt than this build."
         );
 
-        write("1.2.2", "aarch64-apple-darwin", b"n");
+        // An installer that differs from the one for the archive's files, such as an installer
+        // whose last byte changed, is refused.
+        let (installer, mut bytes) = arm64[0].clone();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        fs::write(scratch.0.join(&installer), &bytes).expect("the installer is written");
         assert_eq!(
             error(b"n"),
-            format!(
-                "{} holds azure-double-1.2.2-aarch64-apple-darwin.tar.gz, which is not the \
-                 archive of azure-double 1.2.3 for aarch64-apple-darwin.",
-                scratch.0.display()
-            )
+            "azure-double-1.2.3-aarch64-unknown-linux-musl-install.sh is not the installer \
+             that azure-double 1.2.3 for aarch64-unknown-linux-musl has for the files of \
+             azure-double-1.2.3-aarch64-unknown-linux-musl.tar.gz."
         );
+        fs::remove_file(scratch.0.join(&installer)).expect("the installer is removed");
+        assert!(
+            error(b"n").starts_with("could not read "),
+            "the arm64 installer is missing"
+        );
+
+        // An arm64 archive that holds an x86-64 executable is refused.
+        let x86_64 = files(
+            test_executable(release::STATIC_TARGET),
+            b"l".to_vec(),
+            b"n".to_vec(),
+        );
+        let archive_name = archive_name("1.2.3", release::STATIC_ARM64_TARGET);
+        let bytes =
+            archive(&stem("1.2.3", release::STATIC_ARM64_TARGET), &x86_64).expect("the archive");
+        fs::write(scratch.0.join(&archive_name), bytes).expect("the archive is written");
+        assert_eq!(
+            error(b"n"),
+            format!("{archive_name} holds no executable for aarch64-unknown-linux-musl.")
+        );
+        write_target(&scratch.0, "1.2.3", release::STATIC_ARM64_TARGET, b"n");
+
+        for old in [
+            archive_name.replace("1.2.3", "1.2.2"),
+            installer.replace("1.2.3", "1.2.2"),
+        ] {
+            fs::write(scratch.0.join(&old), "old").expect("the old file is written");
+            assert_eq!(
+                error(b"n"),
+                format!(
+                    "{} holds {old}, which is not a file of azure-double 1.2.3 for \
+                     aarch64-unknown-linux-musl or aarch64-apple-darwin.",
+                    scratch.0.display()
+                )
+            );
+            fs::remove_file(scratch.0.join(&old)).expect("the old file is removed");
+        }
+        included(&scratch.0, "1.2.3", b"l", b"n").expect("the files");
     }
 
     #[test]

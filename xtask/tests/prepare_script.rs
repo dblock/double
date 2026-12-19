@@ -2,9 +2,10 @@
 //!
 //! The step tests run the script as CI does, `bash xtask/ci/prepare.sh tools`
 //! or `bash -s system` from standard input. Stand-ins for `curl`, `sha256sum`,
-//! `tar`, `sleep`, `rustup`, `rustc`, `cargo`, `tdnf`, `nproc`, and `make` come first on
-//! `PATH`, so no test uses the network or waits, and `sleep` records how long
-//! it was asked to wait. The `download` tests source the script, which defines
+//! `tar`, `sleep`, `rustup`, `rustc`, `cargo`, `tdnf`, `nproc`, `make`, and `uname` come
+//! first on `PATH`, so no test uses the network or waits, `sleep` records how long
+//! it was asked to wait, and `uname -m` names the machine architecture each test
+//! chooses. The `download` tests source the script, which defines
 //! its functions and runs no step, and call `download` with a stand-in `curl`.
 //!
 //! Every Bash process starts with a cleared environment that holds only `PATH`,
@@ -127,20 +128,28 @@ fn stand_in_curl(scratch: &Scratch) {
     );
 }
 
-/// Stand-ins for the tools that `tools` runs. `curl` writes a program that
-/// succeeds, so the downloaded `rustup-init` runs; `sha256sum` accepts it;
-/// `tar` unpacks nothing; `sleep` logs its argument to `sleeps`. `cargo` logs
-/// each call to `cargo-calls`, and `cargo deny fetch db` fails until it has
-/// failed `failures` times.
+/// A stand-in `uname` that prints `arch` for `uname -m`.
+fn stand_in_uname(scratch: &Scratch, arch: &str) {
+    scratch.stand_in("uname", &format!("[[ $1 == -m ]]\necho {arch}"));
+}
+
+/// Stand-ins for the tools that `tools` runs on an `x86_64` machine. `curl` logs
+/// the URL it fetches to `urls` and writes a program that succeeds, so the
+/// downloaded `rustup-init` runs; `sha256sum` logs the lines it checks to
+/// `checked` and accepts them; `tar` unpacks nothing; `sleep` logs its argument
+/// to `sleeps`. `cargo` logs each call to `cargo-calls`, and
+/// `cargo deny fetch db` fails until it has failed `failures` times.
 fn stand_in_tools(scratch: &Scratch, failures: u32) {
+    stand_in_uname(scratch, "x86_64");
     scratch.stand_in(
         "curl",
         "while [[ $# -gt 0 ]]; do\n  \
+           if [[ $1 == https://* ]]; then echo \"$1\" >> \"$SCRATCH/urls\"; fi\n  \
            if [[ $1 == --output ]]; then printf '#!/bin/sh\\nexit 0\\n' > \"$2\"; fi\n  \
            shift\n\
          done",
     );
-    scratch.stand_in("sha256sum", "cat > /dev/null");
+    scratch.stand_in("sha256sum", "cat >> \"$SCRATCH/checked\"");
     scratch.stand_in("tar", "exit 0");
     scratch.stand_in("sleep", "echo \"$1\" >> \"$SCRATCH/sleeps\"");
     scratch.stand_in("rustup", "exit 0");
@@ -187,6 +196,69 @@ fn tools_retries_an_advisory_fetch_that_fails_once() {
         "{calls:?}"
     );
     assert_eq!(scratch.lines("sleeps"), ["10"]);
+}
+
+/// The tools step downloads rustup and cargo-deny for the machine's architecture,
+/// each checked against its own pinned checksum, and refuses another architecture.
+#[test]
+fn tools_downloads_the_tools_for_the_machine_architecture() {
+    for (arch, rustup, deny) in [
+        (
+            "x86_64",
+            "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55",
+            "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c",
+        ),
+        (
+            "aarch64",
+            "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282",
+            "7058ed596d0c395c793f8b9da2a5f9c1701bcf80988bead0e3774b30fc15b68d",
+        ),
+    ] {
+        let scratch = Scratch::new(&format!("tools-{arch}"));
+        stand_in_tools(&scratch, 0);
+        stand_in_uname(&scratch, arch);
+        let output = run_tools(&scratch);
+        assert!(
+            output.status.success(),
+            "tools fails on {arch}: {}",
+            text(&output.stderr)
+        );
+        assert_eq!(
+            scratch.lines("urls"),
+            [
+                format!(
+                    "https://static.rust-lang.org/rustup/archive/1.29.3/{arch}-unknown-linux-gnu/rustup-init"
+                ),
+                format!(
+                    "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-{arch}-unknown-linux-musl.tar.gz"
+                ),
+            ]
+        );
+        let checked = scratch.lines("checked");
+        assert_eq!(checked.len(), 2, "{checked:?}");
+        assert!(
+            checked[0].starts_with(&format!("{rustup}  ")),
+            "{checked:?}"
+        );
+        assert!(checked[1].starts_with(&format!("{deny}  ")), "{checked:?}");
+    }
+    let scratch = Scratch::new("tools-riscv64");
+    stand_in_tools(&scratch, 0);
+    stand_in_uname(&scratch, "riscv64");
+    let output = run_tools(&scratch);
+    let stderr = text(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "tools passes on riscv64: {stderr}"
+    );
+    assert!(
+        stderr.contains("prepare.sh runs on x86_64 or aarch64, not riscv64."),
+        "{stderr}"
+    );
+    assert!(
+        scratch.lines("urls").is_empty(),
+        "tools downloads on riscv64"
+    );
 }
 
 #[test]
@@ -313,13 +385,20 @@ fn without_a_step_the_script_prints_its_usage() {
     }
 }
 
-/// Runs `bash xtask/ci/prepare.sh musl` with stand-ins: `curl` logs its
-/// arguments, `tar` unpacks a `configure` that logs its arguments, `make` logs
-/// its arguments and installs a `musl-gcc` stand-in on `make install`, and
-/// `rustup` logs its arguments.
+/// Runs `bash xtask/ci/prepare.sh musl` with stand-ins on a machine of each
+/// architecture: `curl` logs its arguments, `tar` unpacks a `configure` that logs
+/// its arguments, `make` logs its arguments and installs a `musl-gcc` stand-in on
+/// `make install`, and `rustup` logs its arguments.
 #[test]
 fn the_musl_step_builds_musl_into_cargo_home_and_adds_the_target() {
-    let scratch = Scratch::new("musl");
+    for arch in ["x86_64", "aarch64"] {
+        musl_step(arch);
+    }
+}
+
+fn musl_step(arch: &str) {
+    let scratch = Scratch::new(&format!("musl-{arch}"));
+    stand_in_uname(&scratch, arch);
     scratch.stand_in(
         "curl",
         "printf '%s\\n' \"$@\" >> \"$SCRATCH/curl-arguments\"\n\
@@ -381,12 +460,13 @@ fn the_musl_step_builds_musl_into_cargo_home_and_adds_the_target() {
     );
     assert_eq!(scratch.lines("make-calls"), ["-j4", "install"]);
     assert_eq!(
-        fs::read_link(cargo_home.join("bin/x86_64-linux-musl-gcc")).expect("the compiler link"),
+        fs::read_link(cargo_home.join(format!("bin/{arch}-linux-musl-gcc")))
+            .expect("the compiler link"),
         cargo_home.join("musl/bin/musl-gcc")
     );
     assert!(stdout.contains("musl-gcc --version"), "{stdout}");
     assert_eq!(
         scratch.lines("rustup-calls"),
-        ["target add x86_64-unknown-linux-musl"]
+        [format!("target add {arch}-unknown-linux-musl")]
     );
 }

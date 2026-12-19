@@ -1,10 +1,10 @@
 # Install or build the Azure Double CLI
 
-Use the Linux x86-64 installer to run `azure-double` by name, or build a debug executable from the repository root. For a first run with the installed command, follow [Get started](getting-started.md).
+Use the Linux installer to run `azure-double` by name on an x86-64 or arm64 machine, or build a debug executable from the repository root. For a first run with the installed command, follow [Get started](getting-started.md).
 
 ## Install the CLI
 
-The Linux x86-64 installer comes as three files, which [cargo xtask package](xtask.md#cargo-xtask-package) builds:
+The Linux installer comes as three files, which [cargo xtask package](xtask.md#cargo-xtask-package) builds:
 
 | File | What it holds |
 |---|---|
@@ -12,16 +12,16 @@ The Linux x86-64 installer comes as three files, which [cargo xtask package](xta
 | `azure-double-<version>-<target>.tar.gz` | The same files in a `tar.gz` archive |
 | `SHA256SUMS` | The SHA-256 checksum of the other two files |
 
-The target in the file names says which C library the executable uses:
+The target in the file names says which CPU and which C library the executable uses:
 
-- A [GitHub Release](https://github.com/Azure/double/releases) holds the files for `x86_64-unknown-linux-musl`. Their executable links the musl C library statically, so it needs no C library on the machine, and the distribution's C library version doesn't matter. Before a release ships, [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check) installs and starts it in clean containers of Azure Linux 4, Ubuntu 22.04, Debian 12, and Alpine 3.25.
+- A [GitHub Release](https://github.com/Azure/double/releases) holds the files for `x86_64-unknown-linux-musl`, for x86-64 machines, and for `aarch64-unknown-linux-musl`, for arm64 machines. `uname -m` prints `x86_64` or `aarch64`, the first word of the target for your machine. Their executables link the musl C library statically, so they need no C library on the machine, and the distribution's C library version doesn't matter. Before a release ships, [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check) installs and starts each one in clean containers of Azure Linux 4, Ubuntu 22.04, Debian 12, and Alpine 3.25, on a machine of its architecture.
 - A local build from a source checkout writes the files for `x86_64-unknown-linux-gnu`. Its executable links the GNU C library of the machine that built it, so it runs there and on machines with the same or a newer GNU C library.
 
 Both install the same files under a prefix: the executable `bin/azure-double`, and `share/doc/azure-double/LICENSE` and `share/doc/azure-double/THIRD-PARTY-NOTICES.txt`.
 
-To make the three files from a source checkout, follow the build step in [Install on Linux](getting-started.md#install-on-linux). Run the checks and installer below from `target/package`, or from the directory that holds all three files if you already have them. The installer needs no network, compiler, or container engine. It needs only `sh` and the core utilities `id`, `mkdir`, `tail`, `head`, `wc`, `chmod`, `mv`, and `rm`, so it also works where `tar` and `gzip` aren't installed, as in the [Azure Linux](https://learn.microsoft.com/en-us/azure/azure-linux/) 4 core image. Then run `azure-double` in the same shell.
+To make the three files from a source checkout on x86-64, follow the build step in [Install on Linux](getting-started.md#install-on-linux). On arm64 Linux, build them with `cargo xtask package --target aarch64-unknown-linux-musl` after you install musl's C compiler, as [cargo xtask package](xtask.md#cargo-xtask-package) describes, and run the commands below from `target/package` with that target in the file names. Run the checks and installer below from `target/package`, or from the directory that holds all three files if you already have them. The installer needs no network, compiler, or container engine. It needs only `sh` and the core utilities `id`, `mkdir`, `tail`, `head`, `wc`, `chmod`, `mv`, and `rm`, so it also works where `tar` and `gzip` aren't installed, as in the [Azure Linux](https://learn.microsoft.com/en-us/azure/azure-linux/) 4 core image. Then run `azure-double` in the same shell.
 
-A GitHub Release of Azure Double also holds `azure-double-<version>-aarch64-apple-darwin.tar.gz`, the same files built for macOS on Apple silicon, and its `SHA256SUMS` lists that archive too. When you downloaded only the Linux files from a release, check them with `grep -- -x86_64-unknown-linux-musl SHA256SUMS | sha256sum -c` in place of the first command below, and confirm that both Linux files print `OK` before you run the installer. It checks only the lines of the Linux files, so it doesn't fail on the macOS archive you didn't download, and it also works with BusyBox's `sha256sum` in Alpine. For the files in `target/package`, run the commands as shown. For the files of a release, replace `x86_64-unknown-linux-gnu` with `x86_64-unknown-linux-musl`:
+A GitHub Release of Azure Double also holds `azure-double-<version>-aarch64-apple-darwin.tar.gz`, the same files built for macOS on Apple silicon, and its `SHA256SUMS` lists that archive and the files of both Linux targets. When you downloaded only the Linux files for your machine from a release, check them with `grep -- "-$(uname -m)-unknown-linux-musl" SHA256SUMS | sha256sum -c` in place of the first command below, and confirm that both Linux files print `OK` before you run the installer. It checks only the lines of those files, so it doesn't fail on the files you didn't download, and it also works with BusyBox's `sha256sum` in Alpine. The commands below show the files of a local x86-64 build. Replace the target in the file names with the target you built or downloaded:
 
 ```console
 $ sha256sum --check SHA256SUMS
@@ -56,7 +56,7 @@ On a machine with `tar`, the archive unpacks into a prefix in one command. It ho
 tar -xzf azure-double-0.1.0-x86_64-unknown-linux-gnu.tar.gz -C /usr/local --strip-components=1
 ```
 
-[cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check) checks the files and runs the installer in a clean Azure Linux 4 container, as root and as another account, and checks where it installs and what it prints. For a release, it also installs and starts `azure-double` in the other distributions above.
+[cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check) checks the files and runs the installer in a clean Azure Linux 4 container, as root and as another account, and checks where it installs and what it prints. For a release, it also installs and starts `azure-double` in the other distributions above. It runs the Linux build that matches the machine running Podman, and checks the files of the other build without running them, so a release runs it on an x86-64 machine and on an arm64 machine.
 
 ## Run the CLI on macOS
 

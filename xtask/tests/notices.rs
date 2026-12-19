@@ -273,7 +273,8 @@ fn notices_list_shipped_crates_with_their_license_texts() {
         "transitive-dependency 0.1.0\nLicense: Apache-2.0\n",
         "--- NOTICE ---",
         "Copyright The transitive-dependency authors",
-        "\nmusl, the C library that builds for x86_64-unknown-linux-musl link\n\n\
+        "\nmusl, the C library that builds for x86_64-unknown-linux-musl and \
+         aarch64-unknown-linux-musl link\n\n\
          musl as a whole is licensed under the following standard MIT license:\n",
         "Copyright © 2005-2020 Rich Felker, et al.",
     ] {

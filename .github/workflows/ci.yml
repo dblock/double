@@ -89,8 +89,16 @@ jobs:
           if podman container exists "$PREPARE"; then podman rm --force --time 0 "$PREPARE"; fi
           if podman volume exists "$HOME_VOLUME"; then podman volume rm "$HOME_VOLUME"; fi
   release-artifacts:
-    name: runtime (release artifacts)
-    runs-on: ubuntu-24.04
+    name: runtime (${{ matrix.entry.name }})
+    runs-on: ${{ matrix.entry.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        entry:
+          # Each runner builds and checks the static executable for its own architecture. The
+          # tests that build the x86-64 local target or use --include compile only on x86-64.
+          - { name: release artifacts, runner: ubuntu-24.04 }
+          - { name: 'release artifacts, arm64', runner: ubuntu-24.04-arm }
     env:
       DEV_PATH: /home/dev/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       PREPARE: double-ci-prepare-${{ github.run_id }}-${{ github.run_attempt }}-artifacts
@@ -163,8 +171,8 @@ jobs:
               *) echo "Isolation check failed: $probe"; exit 1 ;;
             esac
             podman version
-            cargo +1.100.1 test --offline --locked -p xtask --features engine --test artifact included_archives_and_another_version_with_podman -- --exact --nocapture --test-threads=1
-            cargo +1.100.1 test --offline --locked -p xtask --features engine --test artifact -- --nocapture --test-threads=1 --skip included_archives_and_another_version_with_podman
+            cargo +1.100.1 test --offline --locked -p xtask --features engine --test artifact included_files_and_another_version_with_podman -- --exact --nocapture --test-threads=1
+            cargo +1.100.1 test --offline --locked -p xtask --features engine --test artifact -- --nocapture --test-threads=1 --skip included_files_and_another_version_with_podman
         run: |
           # The container reaches the runner's rootless engine through a socket that this step
           # serves. The container's dev account maps to another host user, so the socket is

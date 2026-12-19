@@ -212,7 +212,7 @@ fn generate(manifest: &Path) -> Result<Notices, Box<dyn Error>> {
     writeln!(
         out,
         "musl, the C library that builds for {} link\n\n{}\n",
-        release::STATIC_TARGET,
+        release::STATIC_TARGETS.join(" and "),
         texts::normalize(MUSL_COPYRIGHT)
     )?;
     writeln!(out, "{MARKER}")?;

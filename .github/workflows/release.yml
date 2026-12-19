@@ -47,9 +47,50 @@ jobs:
           overwrite: true
           compression-level: 0
 
+  linux-arm64-files:
+    name: Build and check the Linux arm64 files
+    # Like the macOS job, so the jobs that need it skip when it skips.
+    if: (github.repository == 'Azure/double' || inputs.dry-run) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    env:
+      IMAGE_FILE: xtask/ci/azure-linux-image
+    steps:
+      - name: Check out the dispatched commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The pinned image is a multi-architecture index, so this arm64 runner runs its arm64
+      # image. The task builds the static executable natively, with no cross compiler.
+      - name: Build the aarch64-unknown-linux-musl installer and archive
+        run: |
+          podman run --rm --volume "$GITHUB_WORKSPACE:/double" --volume "$RUNNER_TEMP:/runner-temp" \
+            --workdir /double --env PORTAL=false "$(cat "$IMAGE_FILE")" bash -euo pipefail -c '
+              bash xtask/ci/prepare.sh system tools musl
+              export PATH="$HOME/.cargo/bin:$PATH"
+              cargo xtask package --target aarch64-unknown-linux-musl --out-dir /runner-temp/linux-arm64'
+
+      # The runner image includes Podman and rustup. artifact-check installs and runs the arm64
+      # files with no network, in the arm64 images of the pinned Azure Linux 4 image and of the
+      # images that xtask/ci/distribution-images pins.
+      - name: Run cargo xtask artifact-check
+        run: cargo xtask artifact-check --dir "$RUNNER_TEMP/linux-arm64"
+
+      # The release-files job checks the files against this SHA256SUMS before it adds them.
+      - name: Upload the checked files for the release-files job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-arm64-files
+          path: ${{ runner.temp }}/linux-arm64/*
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
   release-files:
     name: Build and check the release files
-    needs: macos-archive
+    needs: [macos-archive, linux-arm64-files]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -67,11 +108,24 @@ jobs:
           name: binary-aarch64-apple-darwin
           path: ${{ runner.temp }}/include
 
+      - name: Download the Linux arm64 files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-arm64-files
+          path: ${{ runner.temp }}/linux-arm64
+
+      # The package step checks the arm64 archive and installer again, and copies them unchanged.
+      - name: Check the Linux arm64 files against the SHA256SUMS that their job checked
+        run: |
+          cd "$RUNNER_TEMP/linux-arm64"
+          sha256sum --check --strict SHA256SUMS
+          mv azure-double-* "$RUNNER_TEMP/include/"
+
       # Builds in the pinned Azure Linux 4 image, which CI and the release job use. The Linux
       # executable links musl statically, so it runs on other Linux distributions too. The
       # dispatched commit is the release source, because the workflow passes no version to the
       # release tool.
-      - name: Build the Linux files and add the macOS archive
+      - name: Build the Linux x86-64 files and add the other files
         run: |
           podman run --rm --volume "$GITHUB_WORKSPACE:/double" --volume "$RUNNER_TEMP:/runner-temp" \
             --workdir /double --env PORTAL=false --env GITHUB_SHA "$(cat "$IMAGE_FILE")" bash -euo pipefail -c '
@@ -81,13 +135,14 @@ jobs:
                 --built-from "$GITHUB_SHA" --out-dir /runner-temp/release-files'
 
       # The runner image includes Podman and rustup. artifact-check installs and runs the Linux
-      # files with no network, in the pinned image and in the images that
-      # xtask/ci/distribution-images pins, and checks the contents of the macOS archive.
+      # x86-64 files with no network, in the pinned image and in the images that
+      # xtask/ci/distribution-images pins. It checks the contents of the arm64 files and the
+      # macOS archive, which their own jobs built and checked.
       - name: Run cargo xtask artifact-check
         run: cargo xtask artifact-check --dir "$RUNNER_TEMP/release-files"
 
       # artifact-check runs the installed CLI, so this step also runs the one in the Linux archive.
-      - name: Check that the archived Linux azure-double prints the release version
+      - name: Check that the archived Linux x86-64 azure-double prints the release version
         run: |
           version=$(cargo metadata --format-version 1 --no-deps | jq --raw-output '.packages[] | select(.name == "azure-double") | .version')
           mkdir "$RUNNER_TEMP/extracted"

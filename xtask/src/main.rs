@@ -33,7 +33,8 @@ Tasks:
                  the portal's npm packages, and PORTAL_BROWSER
   artifact-check Install the release in a clean Azure Linux 4 container with
                  Podman and check the CLI and each listener, and check
-                 every archive against SHA256SUMS.
+                 every file against SHA256SUMS. It runs the Linux build
+                 for the engine's architecture.
                  --dir <directory>, --version <version>
   bench          Time the startup and requests of an optimized azure-double
                  and the state store's operations, and print a summary.
@@ -77,7 +78,8 @@ Tasks:
                  target/package, or in --out-dir <directory>.
                  --target aarch64-apple-darwin builds only the macOS archive
                  and SHA256SUMS, and --include <directory> --built-from
-                 <commit> adds it to the Linux build
+                 <commit> adds the other targets' files to the
+                 x86_64-unknown-linux-musl build
   portal-assets  Build the static portal in portal/dist. --check builds it
                  and fails naming any file it adds, removes, or changes,
                  leaving portal/dist as it found it either way

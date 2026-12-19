@@ -1,26 +1,38 @@
 //! Builds a release with `cargo xtask package` and checks it with `cargo xtask artifact-check`,
 //! as a maintainer runs them.
 //!
-//! The tests need an x86-64 Linux host with `tar` and `sha256sum`. The tests that build the
-//! release's static executable also need musl's C compiler and Rust's
-//! `x86_64-unknown-linux-musl` target, which `bash xtask/ci/prepare.sh musl` installs. The tests
-//! that run `artifact-check` or a container also need Podman on `PATH`, and fail without it.
-//! `included_archives_and_another_version_with_podman` also needs a working tree that matches
-//! `HEAD`, because `--built-from` refuses local changes.
+//! The tests need an x86-64 or arm64 Linux host with `tar` and `sha256sum`. The tests that build
+//! a static executable build the one for the host's architecture, and also need musl's C compiler
+//! and Rust's musl target for it, which `bash xtask/ci/prepare.sh musl` installs. The tests that
+//! build the local `x86_64-unknown-linux-gnu` target, or add files to the x86-64 release with
+//! `--include`, run only on x86-64. The tests that run `artifact-check` or a container also need
+//! Podman on `PATH`, and fail without it. `included_files_and_another_version_with_podman` also
+//! needs a working tree that matches `HEAD`, because `--built-from` refuses local changes.
 
 use std::collections::BTreeSet;
+use std::env;
 use std::fs;
 use std::io::{self, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output};
 
 const XTASK: &str = env!("CARGO_BIN_EXE_xtask");
-/// The release's Linux target, whose executable links musl statically.
+/// The release's Linux target for the host's architecture, whose executable links musl
+/// statically.
+#[cfg(target_arch = "aarch64")]
+const RELEASE: &str = "aarch64-unknown-linux-musl";
+#[cfg(not(target_arch = "aarch64"))]
 const RELEASE: &str = "x86_64-unknown-linux-musl";
 /// The target that `cargo xtask package` builds by default, against the build machine's C library.
 const LOCAL: &str = "x86_64-unknown-linux-gnu";
 /// The release target whose archive the tests build with `tar`, as if another machine built it.
+#[cfg(target_arch = "x86_64")]
 const FOREIGN: &str = "aarch64-apple-darwin";
+/// The release's arm64 Linux target, whose files a test builds around a stand-in executable, as
+/// if an arm64 machine built them.
+#[cfg(target_arch = "x86_64")]
+const ARM64: &str = "aarch64-unknown-linux-musl";
 const LABEL: &str = "org.azure.double.run";
 /// The checks in the pinned Azure Linux 4 image, which run for every Linux build.
 const CHECKS: [&str; 12] = [
@@ -159,6 +171,7 @@ impl Release {
         format!("{}-install.sh", self.stem())
     }
 
+    #[cfg(target_arch = "x86_64")]
     fn archive(&self) -> String {
         format!("{}.tar.gz", self.stem())
     }
@@ -166,6 +179,7 @@ impl Release {
 
 /// Runs `cargo xtask package --out-dir <out>` for the default target, [`LOCAL`], and reads the
 /// version from the files it wrote.
+#[cfg(target_arch = "x86_64")]
 fn package(out: &Path) -> Release {
     package_for(out, LOCAL)
 }
@@ -212,12 +226,14 @@ fn names(dir: &Path) -> BTreeSet<String> {
         .collect()
 }
 
+#[cfg(target_arch = "x86_64")]
 fn lf(path: &Path) -> String {
     fs::read_to_string(path)
         .expect("the file is UTF-8")
         .replace("\r\n", "\n")
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn archive_contents() {
     let scratch = Scratch::new("contents");
@@ -325,13 +341,34 @@ fn archive_contents() {
 #[test]
 fn checksum_mismatch_stops_the_check_before_any_container() {
     let scratch = Scratch::new("mismatch");
-    let release = package(&scratch.path("out"));
+    let release = package_for(&scratch.path("out"), RELEASE);
     let installer = release.dir.join(release.installer());
     let mut bytes = fs::read(&installer).expect("the installer");
     bytes.extend_from_slice(b"# changed after packaging\n");
     fs::write(&installer, bytes).expect("the installer is rewritten");
 
-    let result = xtask(&["artifact-check", "--dir", utf8(&release.dir)]);
+    // A stand-in Podman records each command it gets, so the test shows that none ran.
+    let bin = scratch.path("bin");
+    fs::create_dir_all(&bin).expect("the stand-in directory");
+    let calls = scratch.path("podman-calls");
+    let podman = bin.join("podman");
+    fs::write(
+        &podman,
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", calls.display()),
+    )
+    .expect("the stand-in Podman");
+    fs::set_permissions(&podman, fs::Permissions::from_mode(0o755)).expect("it runs");
+    let path = env::join_paths(
+        std::iter::once(bin).chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
+    )
+    .expect("the path");
+    let result = Command::new(XTASK)
+        .args(["artifact-check", "--dir", utf8(&release.dir)])
+        .env("CARGO_TARGET_DIR", build_dir())
+        .env("PATH", path)
+        .current_dir(workspace())
+        .output()
+        .expect("xtask starts");
     assert_eq!(result.status.code(), Some(1), "{}", text(&result.stderr));
     assert!(
         text(&result.stderr).contains(&format!("{} has SHA-256", release.installer())),
@@ -339,9 +376,9 @@ fn checksum_mismatch_stops_the_check_before_any_container() {
         text(&result.stderr)
     );
     assert!(
-        !text(&result.stdout).contains("run "),
-        "the check started a run: {}",
-        text(&result.stdout)
+        !calls.exists(),
+        "the check ran Podman: {}",
+        fs::read_to_string(&calls).unwrap_or_default()
     );
 }
 
@@ -402,6 +439,7 @@ fn assert_checks_passed(result: &Output, scratch: &Scratch, passed: &[String]) -
 
 /// Writes the archive that `cargo xtask package --target aarch64-apple-darwin` would write, with
 /// GNU `tar`: the Linux archive's files, with a stand-in arm64 Mach-O header as the executable.
+#[cfg(target_arch = "x86_64")]
 fn foreign_archive(release: &Release, scratch: &Scratch, dir: &Path) -> String {
     let unpack = scratch.path("unpack");
     fs::create_dir(&unpack).expect("the unpack directory is created");
@@ -452,9 +490,80 @@ fn foreign_archive(release: &Release, scratch: &Scratch, dir: &Path) -> String {
     name
 }
 
+/// Runs `cargo xtask package --target aarch64-unknown-linux-musl --out-dir <out>` on this x86-64
+/// machine, as an arm64 machine would. A stand-in for Cargo reports a stand-in arm64 static
+/// executable for the build, the headers that the task checks, and runs the Cargo that runs the
+/// test for everything else. A stand-in compiler passes the task's check for musl's compiler.
+#[cfg(target_arch = "x86_64")]
+fn arm64_files(scratch: &Scratch, out: &Path) -> Release {
+    // An ELF header and one program header for a loadable segment of the whole file that holds
+    // code, for EM_AARCH64, so the file names no interpreter and needs no library.
+    let mut executable = vec![0_u8; 0x40 + 56];
+    executable[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    executable[16..18].copy_from_slice(&2_u16.to_le_bytes());
+    executable[18..20].copy_from_slice(&0xb7_u16.to_le_bytes());
+    executable[0x20..0x28].copy_from_slice(&0x40_u64.to_le_bytes());
+    executable[0x36..0x38].copy_from_slice(&56_u16.to_le_bytes());
+    executable[0x38..0x3a].copy_from_slice(&1_u16.to_le_bytes());
+    executable[0x40..0x44].copy_from_slice(&1_u32.to_le_bytes());
+    executable[0x44..0x48].copy_from_slice(&5_u32.to_le_bytes());
+    executable[0x60..0x68].copy_from_slice(&(0x40_u64 + 56).to_le_bytes());
+    executable[0x68..0x70].copy_from_slice(&(0x40_u64 + 56).to_le_bytes());
+    let path = scratch.path("arm64-azure-double");
+    fs::write(&path, executable).expect("the stand-in executable is written");
+    let message = format!(
+        "{{\"reason\":\"compiler-artifact\",\"target\":{{\"name\":\"azure-double\"}},\"executable\":\"{}\"}}",
+        utf8(&path)
+    );
+    let real = env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let cargo = scratch.path("arm64-cargo");
+    fs::write(
+        &cargo,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = build ]; then\n\
+             \x20 echo '{message}'\n\
+             else\n\
+             \x20 exec '{real}' \"$@\"\n\
+             fi\n"
+        ),
+    )
+    .expect("the stand-in for Cargo is written");
+    let compiler = scratch.path("arm64-gcc");
+    fs::write(&compiler, "#!/bin/sh\nexit 0\n").expect("the stand-in compiler is written");
+    succeeded(
+        &run("chmod", &["755", utf8(&cargo), utf8(&compiler)], &scratch.0),
+        "chmod",
+    );
+    let output = Command::new(XTASK)
+        .args(["package", "--target", ARM64, "--out-dir", utf8(out)])
+        .env("CARGO_TARGET_DIR", build_dir())
+        .env("CARGO", &cargo)
+        .env("CC_aarch64_unknown_linux_musl", &compiler)
+        .current_dir(workspace())
+        .output()
+        .expect("xtask starts");
+    succeeded(&output, "package --target aarch64-unknown-linux-musl");
+    let version = fs::read_dir(out)
+        .expect("the output directory exists")
+        .filter_map(|entry| entry.expect("an entry").file_name().into_string().ok())
+        .find_map(|name| {
+            name.strip_prefix("azure-double-")?
+                .strip_suffix(&format!("-{ARM64}.tar.gz"))
+                .map(str::to_owned)
+        })
+        .expect("package wrote an archive");
+    Release {
+        dir: out.to_path_buf(),
+        version,
+        target: ARM64,
+    }
+}
+
 /// Writes a stand-in for Cargo that reports the version after `version` as the manifest's, as
 /// after a release, and runs the Cargo that runs the test for everything else. Returns its path
 /// and the next version.
+#[cfg(target_arch = "x86_64")]
 fn next_version_cargo(scratch: &Scratch, version: &str) -> (PathBuf, String) {
     let (major_minor, patch) = version
         .rsplit_once('.')
@@ -463,7 +572,7 @@ fn next_version_cargo(scratch: &Scratch, version: &str) -> (PathBuf, String) {
         "{major_minor}.{}",
         patch.parse::<u32>().expect("a patch number") + 1
     );
-    let real = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let real = env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let cargo = scratch.path("cargo");
     fs::write(
         &cargo,
@@ -481,16 +590,45 @@ fn next_version_cargo(scratch: &Scratch, version: &str) -> (PathBuf, String) {
     (cargo, next)
 }
 
-/// A release built elsewhere joins the Linux release through `--include`, and `artifact-check
-/// --version` checks it after the manifest has moved to the next version.
+/// The files that other machines built join the x86-64 Linux release through `--include`, and
+/// `artifact-check --version` checks them after the manifest has moved to the next version. The
+/// check runs the x86-64 build and reads the arm64 files without running them.
+/// Checks that `artifact-check` refuses the files in `out` while a stand-in for Cargo reports the
+/// next version as the manifest's, and returns that stand-in.
+#[cfg(target_arch = "x86_64")]
+fn refuses_the_next_version(scratch: &Scratch, release: &Release, out: &Path) -> PathBuf {
+    let (cargo, next) = next_version_cargo(scratch, &release.version);
+    let manifest_version = xtask_with_cargo(&["artifact-check", "--dir", utf8(out)], Some(&cargo));
+    assert_eq!(
+        manifest_version.status.code(),
+        Some(1),
+        "{}",
+        text(&manifest_version.stdout)
+    );
+    assert!(
+        text(&manifest_version.stderr).contains(&format!(
+            "SHA256SUMS lists {}, which is not a file of the release of azure-double {next}.",
+            release.installer()
+        )),
+        "{}",
+        text(&manifest_version.stderr)
+    );
+    cargo
+}
+
+#[cfg(target_arch = "x86_64")]
 #[test]
-fn included_archives_and_another_version_with_podman() {
+fn included_files_and_another_version_with_podman() {
     assert_podman();
     let scratch = Scratch::new("included");
     let release = package_for(&scratch.path("linux"), RELEASE);
     let foreign = scratch.path("foreign");
     fs::create_dir(&foreign).expect("the foreign directory is created");
     let name = foreign_archive(&release, &scratch, &foreign);
+    let arm64 = arm64_files(&scratch, &scratch.path("arm64"));
+    for file in [arm64.installer(), arm64.archive()] {
+        fs::copy(arm64.dir.join(&file), foreign.join(&file)).expect("the arm64 file is copied");
+    }
     let head = succeeded(
         &run("git", &["rev-parse", "HEAD"], &workspace()),
         "git rev-parse",
@@ -509,49 +647,41 @@ fn included_archives_and_another_version_with_podman() {
         head.trim(),
     ]);
     succeeded(&packaged, "package --include");
+    let included = [arm64.installer(), arm64.archive(), name.clone()];
     assert_eq!(
         names(&out),
-        BTreeSet::from([
-            release.installer(),
-            release.archive(),
-            name.clone(),
-            "SHA256SUMS".to_owned()
-        ])
+        BTreeSet::from_iter(
+            [
+                release.installer(),
+                release.archive(),
+                "SHA256SUMS".to_owned()
+            ]
+            .into_iter()
+            .chain(included.clone())
+        )
     );
-    assert!(
-        fs::read(out.join(&name)).expect("the included archive")
-            == fs::read(foreign.join(&name)).expect("the foreign archive"),
-        "package changed the included archive"
-    );
+    for file in &included {
+        assert!(
+            fs::read(out.join(file)).expect("the included file")
+                == fs::read(foreign.join(file)).expect("the foreign file"),
+            "package changed the included {file}"
+        );
+    }
     assert_eq!(
         succeeded(
             &run("sha256sum", &["--check", "--strict", "SHA256SUMS"], &out),
             "sha256sum --check"
         ),
         format!(
-            "{}: OK\n{}: OK\n{name}: OK\n",
+            "{}: OK\n{}: OK\n{}: OK\n{}: OK\n{name}: OK\n",
             release.installer(),
-            release.archive()
+            release.archive(),
+            arm64.installer(),
+            arm64.archive()
         )
     );
 
-    let (cargo, next) = next_version_cargo(&scratch, &release.version);
-
-    let manifest_version = xtask_with_cargo(&["artifact-check", "--dir", utf8(&out)], Some(&cargo));
-    assert_eq!(
-        manifest_version.status.code(),
-        Some(1),
-        "{}",
-        text(&manifest_version.stdout)
-    );
-    assert!(
-        text(&manifest_version.stderr).contains(&format!(
-            "SHA256SUMS lists {}, which is not a file of the release of azure-double {next}.",
-            release.installer()
-        )),
-        "{}",
-        text(&manifest_version.stderr)
-    );
+    let cargo = refuses_the_next_version(&scratch, &release, &out);
 
     let result = xtask_with_cargo(
         &[
@@ -564,7 +694,10 @@ fn included_archives_and_another_version_with_podman() {
         Some(&cargo),
     );
     let stdout = assert_checks_passed(&result, &scratch, &release_checks());
-    for file in [release.installer(), release.archive(), name] {
+    for file in [release.installer(), release.archive()]
+        .into_iter()
+        .chain(included)
+    {
         assert!(
             stdout
                 .lines()
@@ -572,6 +705,13 @@ fn included_archives_and_another_version_with_podman() {
             "the check reads no {file}: {stdout}"
         );
     }
+    assert!(
+        stdout.contains(&format!(
+            "skip {ARM64}: the engine runs x86_64 containers, so the check reads these files \
+             without running them\n"
+        )),
+        "{stdout}"
+    );
 }
 
 /// The checks that `artifact-check` runs on the release's static build: those in Azure Linux 4,
@@ -601,9 +741,44 @@ fn artifact_check_with_podman() {
     );
 }
 
-/// `cargo xtask package --target x86_64-unknown-linux-musl` writes the installer, the archive,
-/// and `SHA256SUMS` for that target. `readelf` finds no interpreter and no needed library in the
-/// archived executable, and the installer, run as this account, installs an executable that runs
+/// Checks with `readelf`, independently of the task's own check, that `executable` is an ELF file
+/// for the host's CPU, and a static executable: it names no interpreter and needs no library.
+fn assert_static_for_host(executable: &Path, dir: &Path) {
+    let headers = succeeded(
+        &run(
+            "readelf",
+            &[
+                "--wide",
+                "--file-header",
+                "--program-headers",
+                "--dynamic",
+                utf8(executable),
+            ],
+            dir,
+        ),
+        "readelf",
+    );
+    let machine = if cfg!(target_arch = "aarch64") {
+        "AArch64"
+    } else {
+        "Advanced Micro Devices X86-64"
+    };
+    assert!(
+        headers.lines().any(|line| {
+            line.trim()
+                .strip_prefix("Machine:")
+                .is_some_and(|value| value.trim() == machine)
+        }) && headers.contains("LOAD")
+            && !headers.contains("INTERP")
+            && !headers.contains("(NEEDED)"),
+        "{headers}"
+    );
+}
+
+/// `cargo xtask package --target <RELEASE>`, the static target for the host's architecture,
+/// writes the installer, the archive, and `SHA256SUMS` for that target. `readelf` finds the
+/// host's CPU, no interpreter, and no needed library in the archived executable, and the
+/// installer, run as this account, installs an executable that runs
 /// and the notices with musl's copyright. The test must not run as root, which installs into
 /// `/usr/local`.
 #[test]
@@ -612,7 +787,7 @@ fn static_build_with_musl() {
     let out = scratch.path("out");
     let stdout = succeeded(
         &xtask(&["package", "--target", RELEASE, "--out-dir", utf8(&out)]),
-        "package --target x86_64-unknown-linux-musl",
+        &format!("package --target {RELEASE}"),
     );
     assert_eq!(stdout.lines().last(), Some(utf8(&out)));
     let archive = names(&out)
@@ -644,26 +819,8 @@ fn static_build_with_musl() {
         &run("tar", &["-xzf", utf8(&out.join(&archive))], &scratch.0),
         "tar -xzf",
     );
-    // readelf reads the executable's program headers and dynamic section independently of the
-    // task's own check: a static executable names no interpreter and needs no library.
     let executable = scratch.0.join(&stem).join("bin/azure-double");
-    let headers = succeeded(
-        &run(
-            "readelf",
-            &[
-                "--wide",
-                "--program-headers",
-                "--dynamic",
-                utf8(&executable),
-            ],
-            &scratch.0,
-        ),
-        "readelf",
-    );
-    assert!(
-        headers.contains("LOAD") && !headers.contains("INTERP") && !headers.contains("(NEEDED)"),
-        "{headers}"
-    );
+    assert_static_for_host(&executable, &scratch.0);
 
     // The installer installs into ~/.local for an account other than root.
     let home = scratch.path("home");
@@ -707,6 +864,7 @@ fn static_build_with_musl() {
 
 /// A local build links the GNU C library of the machine that built it, so `artifact-check` runs
 /// its checks in Azure Linux 4 and skips the other distributions for it.
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn local_build_skips_the_distributions_with_podman() {
     assert_podman();

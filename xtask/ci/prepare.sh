@@ -5,19 +5,25 @@
 #   system  Installs the system packages. Runs as root.
 #   tools   Installs rustup, the toolchain in rust-toolchain.toml, and cargo-deny, then fetches
 #           the advisory database and the locked dependencies. Runs from the repository root.
-#   musl    Builds the musl C library into Cargo's home and installs Rust's
-#           x86_64-unknown-linux-musl target, for the static Linux executable. Runs after
-#           tools, as the same user.
+#   musl    Builds the musl C library into Cargo's home and installs Rust's musl target for
+#           the machine, x86_64-unknown-linux-musl or aarch64-unknown-linux-musl, for the
+#           static Linux executable. Runs after tools, as the same user.
+#
+# The script runs on x86_64 and aarch64 machines, and downloads the tools for the machine's
+# architecture.
 #
 # Set PORTAL=false to skip Node.js and the portal's packages.
 set -euo pipefail
 
+# The checksums without a suffix are those of the x86_64 downloads.
 RUSTUP_VERSION=1.29.3
 RUSTUP_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+RUSTUP_AARCH64_SHA256=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
 CARGO_DENY_VERSION=0.22.3
 CARGO_DENY_SHA256=f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
-# Rust's x86_64-unknown-linux-musl target links its own copy of musl's C library, version 1.2.5
-# in the toolchain that rust-toolchain.toml pins. The musl step builds the same version, so the C
+CARGO_DENY_AARCH64_SHA256=7058ed596d0c395c793f8b9da2a5f9c1701bcf80988bead0e3774b30fc15b68d
+# Rust's musl targets each link their own copy of musl's C library, version 1.2.5 in the
+# toolchain that rust-toolchain.toml pins. The musl step builds the same version, so the C
 # code in the dependencies compiles against the headers of the library it links. Update both
 # together.
 MUSL_VERSION=1.2.5
@@ -43,6 +49,20 @@ download() {
   echo "$3  $2" | sha256sum --check --strict
 }
 
+# Prints the machine's architecture as Rust's target names spell it, x86_64 or aarch64, and
+# fails on any other.
+machine() {
+  local arch
+  arch=$(uname -m)
+  case $arch in
+    x86_64 | aarch64) echo "$arch" ;;
+    *)
+      echo "prepare.sh runs on x86_64 or aarch64, not $arch." >&2
+      return 1
+      ;;
+  esac
+}
+
 # Runs a command up to 3 times, for fetches that have no retry of their own.
 retry() {
   local attempt
@@ -61,10 +81,15 @@ retry() {
 
 tools() {
   local bin=${CARGO_HOME:-$HOME/.cargo}/bin
-  local downloads
+  local arch downloads rustup_sha256=$RUSTUP_SHA256 deny_sha256=$CARGO_DENY_SHA256
+  arch=$(machine)
+  if [[ $arch == aarch64 ]]; then
+    rustup_sha256=$RUSTUP_AARCH64_SHA256
+    deny_sha256=$CARGO_DENY_AARCH64_SHA256
+  fi
   downloads=$(mktemp -d)
-  download "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init" \
-    "$downloads/rustup-init" "$RUSTUP_SHA256"
+  download "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$arch-unknown-linux-gnu/rustup-init" \
+    "$downloads/rustup-init" "$rustup_sha256"
   chmod +x "$downloads/rustup-init"
   "$downloads/rustup-init" -y --no-modify-path --profile minimal --default-toolchain none
   export PATH="$bin:$PATH"
@@ -72,9 +97,9 @@ tools() {
   rustc --version
   cargo clippy --version
   cargo fmt --version
-  local deny=cargo-deny-$CARGO_DENY_VERSION-x86_64-unknown-linux-musl
+  local deny=cargo-deny-$CARGO_DENY_VERSION-$arch-unknown-linux-musl
   download "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/$deny.tar.gz" \
-    "$downloads/deny.tar.gz" "$CARGO_DENY_SHA256"
+    "$downloads/deny.tar.gz" "$deny_sha256"
   tar xzf "$downloads/deny.tar.gz" -C "$bin" --strip-components=1 "$deny/cargo-deny"
   rm -r "$downloads"
   cargo deny --version
@@ -88,11 +113,12 @@ tools() {
 # ring and aws-lc-sys compile C code. Rust's musl target brings musl's libc.a but not its headers,
 # and the build machine's GNU C headers don't match musl, so the cc crate needs musl-gcc, which
 # compiles against musl's own headers. Azure Linux has no musl package, so this builds it from
-# the signed release source, pinned by checksum. The cc crate finds it on PATH under the name
-# x86_64-linux-musl-gcc.
+# the signed release source, pinned by checksum. It builds for the machine's architecture, and
+# the cc crate finds it on PATH under the name x86_64-linux-musl-gcc or aarch64-linux-musl-gcc.
 musl() {
   local home=${CARGO_HOME:-$HOME/.cargo}
-  local build
+  local arch build
+  arch=$(machine)
   build=$(mktemp -d)
   download "https://musl.libc.org/releases/musl-$MUSL_VERSION.tar.gz" "$build/musl.tar.gz" "$MUSL_SHA256"
   tar xzf "$build/musl.tar.gz" -C "$build"
@@ -104,10 +130,10 @@ musl() {
   )
   rm -r "$build"
   mkdir -p "$home/bin"
-  ln -sf "$home/musl/bin/musl-gcc" "$home/bin/x86_64-linux-musl-gcc"
+  ln -sf "$home/musl/bin/musl-gcc" "$home/bin/$arch-linux-musl-gcc"
   export PATH="$home/bin:$PATH"
-  x86_64-linux-musl-gcc --version
-  rustup target add x86_64-unknown-linux-musl
+  "$arch-linux-musl-gcc" --version
+  rustup target add "$arch-unknown-linux-musl"
 }
 
 # xtask/tests/prepare_script.rs sources the script to test its functions, so the steps run

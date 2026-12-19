@@ -1,7 +1,8 @@
 //! Installs a release in a clean Azure Linux 4 container and checks the installed CLI and the
-//! listeners `azure-double start` runs. For the release's static Linux build, it also installs
-//! the release in a clean container of each image in `xtask/ci/distribution-images`, and checks
-//! that the CLI starts there.
+//! listeners `azure-double start` runs. For a static Linux build, it also installs the release in
+//! a clean container of each image in `xtask/ci/distribution-images`, and checks that the CLI
+//! starts there. It runs the Linux build for the architecture of the container engine's machine,
+//! and checks the files of the other builds without running them.
 //!
 //! The containers run the pinned images unchanged, with no network, no source tree, no
 //! compiler, and no container-engine socket. The checks add a `dev` account to the Azure Linux 4
@@ -60,6 +61,10 @@ type Check = Result<(), String>;
 /// fails, or cleanup fails.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
     let Arguments { dir, version } = parse(args)?;
+    let metadata = package::metadata()?;
+    let dir = dir.unwrap_or_else(|| package::default_out_dir(&metadata));
+    let version = version.unwrap_or_else(|| metadata.version.clone());
+    let listing = read_listing(&dir, &version)?;
     let engine = ENGINE;
     if !Command::new(engine)
         .arg("--version")
@@ -69,10 +74,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error
     {
         return Err("artifact-check needs Podman on PATH".into());
     }
-    let metadata = package::metadata()?;
-    let dir = dir.unwrap_or_else(|| package::default_out_dir(&metadata));
-    let version = version.unwrap_or_else(|| metadata.version.clone());
-    let release = read_release(&dir, version)?;
+    let arch = engine_arch(engine)?;
+    let release = read_release(listing, version, arch)?;
 
     let id = run_id();
     let mut run = Run {
@@ -88,9 +91,17 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error
     let mut stdout = io::stdout().lock();
     writeln!(stdout, "run {id}")?;
     writeln!(stdout, "engine {engine}")?;
+    writeln!(stdout, "arch {arch}")?;
     writeln!(stdout, "image {IMAGE}")?;
     for (name, _, hash) in &release.files {
         writeln!(stdout, "sha256 {hash}  {name}")?;
+    }
+    for other in &release.others {
+        writeln!(
+            stdout,
+            "skip {other}: the engine runs {arch} containers, so the check reads these files \
+             without running them"
+        )?;
     }
     stdout.flush()?;
     drop(stdout);
@@ -138,6 +149,35 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Arguments, String> 
         }
     }
     Ok(parsed)
+}
+
+/// The architecture of the container engine's machine, as Rust's target names spell it, from
+/// `podman info`. The checks run the Linux build for that architecture.
+fn engine_arch(engine: &str) -> Result<&'static str, String> {
+    let output = Command::new(engine)
+        .args(["info", "--format", "{{.Host.Arch}}"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("could not start {engine}: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{engine} info failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    target_arch(String::from_utf8_lossy(&output.stdout).trim())
+}
+
+/// The architecture in Rust's target names for the one `podman info` reports.
+fn target_arch(engine_arch: &str) -> Result<&'static str, String> {
+    match engine_arch {
+        "amd64" => Ok("x86_64"),
+        "arm64" => Ok("aarch64"),
+        other => Err(format!(
+            "The container engine runs {other:?} containers, and artifact-check runs Linux builds \
+             only for amd64 or arm64."
+        )),
+    }
 }
 
 /// Each file that `SHA256SUMS` lists, with its SHA-256.
@@ -195,86 +235,168 @@ fn read_sums(dir: &Path, version: &str) -> Result<(String, Listed), Box<dyn Erro
 }
 
 /// Reads the release of `version` from `dir` and checks it against `SHA256SUMS`, before any
-/// container starts. `SHA256SUMS` lists every file in `dir`: the installer and the archive of one
-/// of [`package::LINUX_TARGETS`], and any archive of `version` for another release target. Each
-/// listed file has its listed checksum, and each archive holds the files of its target, with the
-/// same license and notices as the Linux archive.
-fn read_release(dir: &Path, version: String) -> Result<Release, Box<dyn Error>> {
-    let (sums, listed) = read_sums(dir, &version)?;
-    let is_listed = |name: &str| listed.iter().any(|(listed, _)| listed == name);
-    let linux: Vec<&'static str> = package::LINUX_TARGETS
+/// container starts. `SHA256SUMS` lists every file in `dir`: the installer and the archive of each
+/// Linux build, and any archive of `version` for another release target. The Linux builds are
+/// the static ones of [`release::STATIC_TARGETS`], or one local build, and one of them must be
+/// for `arch`, the architecture of the engine's machine, so the checks run it. Each listed file
+/// has its listed checksum, each archive holds the files of its target, with the same license and
+/// notices as the first, and each installer is the one for the files of its archive.
+fn read_release(listing: Listing, version: String, arch: &str) -> Result<Release, Box<dyn Error>> {
+    let (target, others) = linux_builds(&listing.listed, &version, arch)?;
+    let mut files = Vec::new();
+    let mut docs: Option<(String, Vec<u8>, Vec<u8>)> = None;
+    let archive_targets = release::TARGETS
         .iter()
         .copied()
-        .filter(|target| is_listed(&package::installer_name(&version, target)))
-        .collect();
-    let [target] = linux[..] else {
-        return Err(format!(
-            "{SUMS} lists {} installers, not the installer of {PACKAGE} {version} for one of {}.",
-            linux.len(),
-            package::LINUX_TARGETS.join(" or ")
-        )
-        .into());
-    };
-    let linux_archive = package::archive_name(&version, target);
-    for other in package::LINUX_TARGETS {
-        let name = package::archive_name(&version, other);
-        if other != target && is_listed(&name) {
-            return Err(format!(
-                "{SUMS} lists {name} beside the installer for {target}. A release holds one \
-                 Linux build."
-            )
-            .into());
-        }
-    }
-    let mut wanted = vec![
-        (package::installer_name(&version, target), None),
-        (linux_archive.clone(), Some(target)),
-    ];
-    wanted.extend(
-        release::TARGETS
-            .iter()
-            .filter(|other| !package::has_installer(other))
-            .map(|other| (package::archive_name(&version, other), Some(*other))),
-    );
-    let mut files = Vec::new();
-    let mut docs: Option<package::Docs> = None;
-    for (name, archive_target) in wanted {
-        let Some((_, listed_hash)) = listed.iter().find(|(listed, _)| *listed == name) else {
-            if archive_target.is_none_or(|archive_target| archive_target == target) {
+        .filter(|other| !package::has_installer(other));
+    for archive_target in std::iter::once(target)
+        .chain(others.clone())
+        .chain(archive_targets)
+    {
+        let name = package::archive_name(&version, archive_target);
+        let Some((bytes, hash)) = listing.file(&name) else {
+            if package::has_installer(archive_target) {
                 return Err(format!("{SUMS} does not list {name}.").into());
             }
             continue;
         };
-        let path = dir.join(&name);
-        let bytes = fs::read(&path)
-            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-        let hash = package::sha256_hex(&bytes);
-        if hash != *listed_hash {
-            return Err(format!("{name} has SHA-256 {hash}, which {SUMS} does not list").into());
-        }
-        if let Some(archive_target) = archive_target {
-            let shipped = package::check_archive(&name, &bytes, &version, archive_target)?;
-            match &docs {
-                None => docs = Some(shipped),
-                Some(first)
-                    if first.license == shipped.license && first.notices == shipped.notices => {}
-                Some(_) => {
-                    return Err(format!(
-                        "{name} ships another LICENSE or THIRD-PARTY-NOTICES.txt than \
-                         {linux_archive}."
-                    )
-                    .into());
-                }
+        let contents = package::check_archive(&name, &bytes, &version, archive_target)?;
+        match &docs {
+            None => {
+                docs = Some((
+                    name.clone(),
+                    contents.license.clone(),
+                    contents.notices.clone(),
+                ));
             }
+            Some((_, license, notices))
+                if *license == contents.license && *notices == contents.notices => {}
+            Some((first, ..)) => {
+                return Err(format!(
+                    "{name} ships another LICENSE or THIRD-PARTY-NOTICES.txt than {first}."
+                )
+                .into());
+            }
+        }
+        if package::has_installer(archive_target) {
+            let installer = package::installer_name(&version, archive_target);
+            let (installer_bytes, installer_hash) = listing
+                .file(&installer)
+                .ok_or_else(|| format!("{SUMS} does not list {installer}."))?;
+            package::check_installer(
+                &installer,
+                &installer_bytes,
+                &version,
+                archive_target,
+                contents,
+            )?;
+            files.push((installer, installer_bytes, installer_hash));
         }
         files.push((name, bytes, hash));
     }
     Ok(Release {
         version,
         target,
+        others,
         files,
-        sums,
+        sums: listing.sums,
     })
+}
+
+/// The files that `SHA256SUMS` lists, read once and checked against their checksums, so every
+/// later check uses the bytes this check verified.
+struct Listing {
+    sums: String,
+    listed: Listed,
+    files: Vec<(String, Vec<u8>, String)>,
+}
+
+impl Listing {
+    /// The bytes and SHA-256 of the listed file `name`.
+    fn file(&self, name: &str) -> Option<Read> {
+        self.files
+            .iter()
+            .find(|(listed, ..)| listed == name)
+            .map(|(_, bytes, hash)| (bytes.clone(), hash.clone()))
+    }
+}
+
+/// A file's bytes and SHA-256.
+type Read = (Vec<u8>, String);
+
+/// Reads `SHA256SUMS` in `dir` and each file it lists, and checks each file's checksum. The task
+/// does this before it starts Podman, so a changed file stops the check before any container
+/// command.
+fn read_listing(dir: &Path, version: &str) -> Result<Listing, Box<dyn Error>> {
+    let (sums, listed) = read_sums(dir, version)?;
+    let mut files = Vec::new();
+    for (name, listed_hash) in &listed {
+        let path = dir.join(name);
+        let bytes = fs::read(&path)
+            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        let hash = package::sha256_hex(&bytes);
+        if hash != *listed_hash {
+            return Err(format!("{name} has SHA-256 {hash}, which {SUMS} does not list").into());
+        }
+        files.push((name.clone(), bytes, hash));
+    }
+    Ok(Listing {
+        sums,
+        listed,
+        files,
+    })
+}
+
+/// The Linux build whose installer `listed` has for `arch`, which the checks run, and the other
+/// Linux builds it has. Fails unless the builds are static ones or one local build, each with its
+/// archive, and one of them is for `arch`.
+fn linux_builds(
+    listed: &Listed,
+    version: &str,
+    arch: &str,
+) -> Result<(&'static str, Vec<&'static str>), Box<dyn Error>> {
+    let is_listed = |name: &str| listed.iter().any(|(listed, _)| listed == name);
+    let linux: Vec<&'static str> = package::LINUX_TARGETS
+        .iter()
+        .copied()
+        .filter(|target| is_listed(&package::installer_name(version, target)))
+        .collect();
+    if linux.is_empty() || (linux.len() > 1 && !linux.iter().all(|t| package::is_static(t))) {
+        return Err(format!(
+            "{SUMS} lists installers for {}, not those of the static builds of {PACKAGE} {version} \
+             or one local build.",
+            if linux.is_empty() {
+                "no target".to_owned()
+            } else {
+                linux.join(" and ")
+            }
+        )
+        .into());
+    }
+    for other in package::LINUX_TARGETS {
+        let name = package::archive_name(version, other);
+        if !linux.contains(&other) && is_listed(&name) {
+            return Err(format!(
+                "{SUMS} lists {name} but not {}.",
+                package::installer_name(version, other)
+            )
+            .into());
+        }
+    }
+    let Some(target) = linux
+        .iter()
+        .copied()
+        .find(|target| target.starts_with(&format!("{arch}-")))
+    else {
+        return Err(format!(
+            "{SUMS} lists Linux builds for {}, and none for {arch}, the architecture of the \
+             container engine's machine, so the checks can't run one.",
+            linux.join(" and ")
+        )
+        .into());
+    };
+    let others = linux.iter().copied().filter(|t| *t != target).collect();
+    Ok((target, others))
 }
 
 /// A stable hash of the workspace path followed by a fresh random value.
@@ -290,8 +412,10 @@ fn run_id() -> String {
 /// The files the check copies into the container, the installer first, with their checksums.
 struct Release {
     version: String,
-    /// The Linux target of the installer and its archive.
+    /// The Linux target whose installer the checks run, the first of the files.
     target: &'static str,
+    /// The other Linux targets, whose files the check reads without running them.
+    others: Vec<&'static str>,
     files: Vec<(String, Vec<u8>, String)>,
     sums: String,
 }
@@ -410,7 +534,7 @@ fn check(run: &mut Run, release: &Release) -> Result<(usize, usize), Box<dyn Err
     target.add_dev()?;
 
     let checks: [(&str, &dyn Fn() -> Check); CHECKS] = [
-        ("environment", &|| target.environment()),
+        ("environment", &|| target.environment(release.target)),
         ("archive", &|| target.archive(release)),
         ("install-refused", &|| target.install_refused(release)),
         ("install", &|| target.install(release)),
@@ -507,6 +631,17 @@ fn expect(condition: bool, what: &str, output: &Output) -> Check {
     }
 }
 
+/// Fails unless `machine`, the output of `uname -m` in `container`, names the architecture of
+/// `target`, so a container that an emulator runs can't pass for a native one.
+fn expect_machine(machine: &Output, target: &str, container: &str) -> Check {
+    let arch = target.split('-').next().unwrap_or_default();
+    expect(
+        machine.status.success() && text(&machine.stdout) == format!("{arch}\n"),
+        &format!("{container}'s machine is not {arch}"),
+        machine,
+    )
+}
+
 /// The running container.
 struct Target<'a> {
     engine: &'static str,
@@ -583,13 +718,17 @@ impl Target<'_> {
         )
     }
 
-    fn environment(&self) -> Check {
+    /// The container runs as `dev`, on the CPU of the Linux `target` it installs, with no network,
+    /// compiler, archive tool, engine socket, or installed CLI.
+    fn environment(&self, target: &str) -> Check {
         let user = self.login("id -un", &[])?;
         expect(
             text(&user.stdout) == "dev\n",
             "the account is not dev",
             &user,
         )?;
+        let machine = self.login("uname -m", &[])?;
+        expect_machine(&machine, target, "the container")?;
         let net = self.login("ls /sys/class/net", &[])?;
         expect(
             text(&net.stdout) == "lo\n",
@@ -1072,8 +1211,9 @@ impl Distribution<'_> {
             .map_err(|error| format!("could not start {}: {error}", self.engine))
     }
 
-    /// Starts the container from `image` with no network, installs the release as root, and
-    /// checks that `azure-double` prints its version and starts.
+    /// Starts the container from `image` with no network, checks that it runs on the CPU of the
+    /// release's Linux target, installs the release as root, and checks that `azure-double`
+    /// prints its version and starts.
     fn check(&self, image: &str, label: &str, release: &Release) -> Check {
         let output = Command::new(self.engine)
             .args([
@@ -1094,6 +1234,8 @@ impl Distribution<'_> {
             &format!("the {image} container did not start"),
             &output,
         )?;
+        let machine = self.exec(&["uname", "-m"])?;
+        expect_machine(&machine, release.target, &format!("the {image} container"))?;
         let (installer, bytes, _) = &release.files[0];
         let mut child = Command::new(self.engine)
             .args(["exec", "--interactive", "--user", "root", self.container])
@@ -1154,7 +1296,12 @@ impl Distribution<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::package::{test_archive, test_executable};
+    use crate::package::{test_archive, test_executable, test_installer};
+
+    const MUSL: &str = release::STATIC_TARGET;
+    const ARM64: &str = release::STATIC_ARM64_TARGET;
+    const MAC: &str = release::MACOS_TARGET;
+    const GNU: &str = release::LOCAL_TARGET;
 
     fn args(list: &[&str]) -> Vec<OsString> {
         list.iter().map(OsString::from).collect()
@@ -1180,8 +1327,37 @@ mod tests {
             format!("{}  {name}\n", package::sha256_hex(bytes))
         }
 
+        /// Writes the files of version 1.2.3 for `target` with `notices`, the installer of a
+        /// Linux target first, and returns their `SHA256SUMS` lines.
+        fn build(&self, target: &str, notices: &[u8]) -> String {
+            let executable = test_executable(target);
+            let mut sums = String::new();
+            if package::has_installer(target) {
+                sums += &self.write(
+                    &package::installer_name("1.2.3", target),
+                    &test_installer("1.2.3", target, &executable, b"license", notices),
+                );
+            }
+            sums + &self.write(
+                &package::archive_name("1.2.3", target),
+                &test_archive("1.2.3", target, &executable, b"license", notices),
+            )
+        }
+
+        fn sums(&self, sums: &str) {
+            fs::write(self.0.join(SUMS), sums).expect("the sums are written");
+        }
+
+        fn release(&self, arch: &str) -> Result<Release, Box<dyn Error>> {
+            read_release(read_listing(&self.0, "1.2.3")?, "1.2.3".to_owned(), arch)
+        }
+
+        fn read(&self, arch: &str) -> Release {
+            self.release(arch).expect("the release")
+        }
+
         fn error(&self) -> String {
-            read_release(&self.0, "1.2.3".to_owned())
+            self.release("x86_64")
                 .err()
                 .expect("the release is refused")
                 .to_string()
@@ -1194,14 +1370,12 @@ mod tests {
         }
     }
 
-    fn archive(target: &str, notices: &[u8]) -> Vec<u8> {
-        test_archive(
-            "1.2.3",
-            target,
-            &test_executable(target),
-            b"license",
-            notices,
-        )
+    fn names(release: &Release) -> Vec<&str> {
+        release
+            .files
+            .iter()
+            .map(|(name, ..)| name.as_str())
+            .collect()
     }
 
     #[test]
@@ -1238,69 +1412,133 @@ mod tests {
     }
 
     #[test]
-    fn reads_every_archive_that_sha256sums_lists() {
-        let scratch = Scratch::new("every");
-        let mut sums = scratch.write(
-            "azure-double-1.2.3-x86_64-unknown-linux-musl-install.sh",
-            b"#!/bin/sh\n",
-        );
-        for target in release::TARGETS {
-            sums += &scratch.write(
-                &package::archive_name("1.2.3", target),
-                &archive(target, b"n"),
+    fn a_container_of_another_machine_fails_the_machine_check() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let exited = |name: &str, status: i32| Output {
+            status: std::process::ExitStatus::from_raw(status << 8),
+            stdout: format!("{name}\n").into_bytes(),
+            stderr: Vec::new(),
+        };
+        let machine = |name: &str| exited(name, 0);
+        for target in release::STATIC_TARGETS {
+            let arch = target.split('-').next().expect("an architecture");
+            assert_eq!(
+                expect_machine(&machine(arch), target, "the container"),
+                Ok(())
+            );
+            assert!(
+                expect_machine(&exited(arch, 1), target, "the container").is_err(),
+                "a failed uname -m is refused"
             );
         }
-        fs::write(scratch.0.join(SUMS), &sums).expect("the sums are written");
-
-        let release = read_release(&scratch.0, "1.2.3".to_owned()).expect("the release");
-
-        let names: Vec<&str> = release
-            .files
-            .iter()
-            .map(|(name, ..)| name.as_str())
-            .collect();
-        assert_eq!(
-            names,
-            [
-                "azure-double-1.2.3-x86_64-unknown-linux-musl-install.sh",
-                "azure-double-1.2.3-x86_64-unknown-linux-musl.tar.gz",
-                "azure-double-1.2.3-aarch64-apple-darwin.tar.gz",
-            ]
+        let error = expect_machine(&machine("x86_64"), release::STATIC_ARM64_TARGET, "the c")
+            .expect_err("an x86-64 container is refused");
+        assert!(
+            error.starts_with("the c's machine is not aarch64; "),
+            "{error}"
         );
-        assert_eq!(release.installer(), names[0]);
-        assert_eq!(release.target, "x86_64-unknown-linux-musl");
-        assert_eq!(release.sums, sums);
+        let error = expect_machine(&machine("aarch64"), release::STATIC_TARGET, "the c")
+            .expect_err("an arm64 container is refused");
+        assert!(
+            error.starts_with("the c's machine is not x86_64; "),
+            "{error}"
+        );
     }
 
     #[test]
-    fn reads_a_local_build_and_refuses_two_linux_builds() {
-        let scratch = Scratch::new("local");
-        let (gnu, musl) = ("x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl");
-        let local = scratch.write(&package::installer_name("1.2.3", gnu), b"#!/bin/sh\n")
-            + &scratch.write(&package::archive_name("1.2.3", gnu), &archive(gnu, b"n"));
-        fs::write(scratch.0.join(SUMS), &local).expect("the sums are written");
-        let release = read_release(&scratch.0, "1.2.3".to_owned()).expect("the local build");
-        assert_eq!(release.target, gnu);
-        assert_eq!(release.files.len(), 2);
+    fn names_the_engine_architecture_as_rust_targets_do() {
+        assert_eq!(target_arch("amd64"), Ok("x86_64"));
+        assert_eq!(target_arch("arm64"), Ok("aarch64"));
+        assert_eq!(
+            target_arch("riscv64"),
+            Err(
+                "The container engine runs \"riscv64\" containers, and artifact-check runs \
+                 Linux builds only for amd64 or arm64."
+                    .to_owned()
+            )
+        );
+    }
 
-        let musl_archive = package::archive_name("1.2.3", musl);
-        let both = local.clone() + &scratch.write(&musl_archive, &archive(musl, b"n"));
-        fs::write(scratch.0.join(SUMS), &both).expect("the sums are written");
+    /// The release holds both static builds, and the check runs the one for the engine's
+    /// architecture first and reads the other's files without running them.
+    #[test]
+    fn reads_every_file_that_sha256sums_lists_and_runs_the_build_for_the_engine() {
+        let scratch = Scratch::new("every");
+        let sums = release::TARGETS
+            .iter()
+            .map(|target| scratch.build(target, b"n"))
+            .collect::<String>();
+        scratch.sums(&sums);
+
+        let release = scratch.read("x86_64");
+        assert_eq!(
+            names(&release),
+            [
+                "azure-double-1.2.3-x86_64-unknown-linux-musl-install.sh",
+                "azure-double-1.2.3-x86_64-unknown-linux-musl.tar.gz",
+                "azure-double-1.2.3-aarch64-unknown-linux-musl-install.sh",
+                "azure-double-1.2.3-aarch64-unknown-linux-musl.tar.gz",
+                "azure-double-1.2.3-aarch64-apple-darwin.tar.gz",
+            ]
+        );
+        assert_eq!(release.installer(), names(&release)[0]);
+        assert_eq!((release.target, release.others), (MUSL, vec![ARM64]));
+        assert_eq!(release.sums, sums);
+
+        let release = scratch.read("aarch64");
+        assert_eq!(
+            names(&release)[..4],
+            [
+                "azure-double-1.2.3-aarch64-unknown-linux-musl-install.sh",
+                "azure-double-1.2.3-aarch64-unknown-linux-musl.tar.gz",
+                "azure-double-1.2.3-x86_64-unknown-linux-musl-install.sh",
+                "azure-double-1.2.3-x86_64-unknown-linux-musl.tar.gz",
+            ]
+        );
+        assert_eq!((release.target, release.others), (ARM64, vec![MUSL]));
+
+        // The arm64 build alone runs on arm64, and has nothing for x86-64 to run.
+        let arm64 = Scratch::new("arm64");
+        arm64.sums(&arm64.build(ARM64, b"n"));
+        assert_eq!(arm64.read("aarch64").target, ARM64);
+        assert_eq!(
+            arm64.error(),
+            format!(
+                "{SUMS} lists Linux builds for {ARM64}, and none for x86_64, the architecture \
+                 of the container engine's machine, so the checks can't run one."
+            )
+        );
+    }
+
+    #[test]
+    fn reads_a_local_build_and_refuses_it_beside_another_linux_build() {
+        let scratch = Scratch::new("local");
+        let local = scratch.build(GNU, b"n");
+        scratch.sums(&local);
+        let release = scratch.read("x86_64");
+        assert_eq!((release.target, release.files.len()), (GNU, 2));
+
+        let musl_archive = package::archive_name("1.2.3", MUSL);
+        let both = local.clone()
+            + &scratch.write(
+                &musl_archive,
+                &test_archive("1.2.3", MUSL, &test_executable(MUSL), b"license", b"n"),
+            );
+        scratch.sums(&both);
         assert_eq!(
             scratch.error(),
             format!(
-                "{SUMS} lists {musl_archive} beside the installer for {gnu}. A release holds one \
-                 Linux build."
+                "{SUMS} lists {musl_archive} but not {}.",
+                package::installer_name("1.2.3", MUSL)
             )
         );
 
-        let two = both + &scratch.write(&package::installer_name("1.2.3", musl), b"#!/bin/sh\n");
-        fs::write(scratch.0.join(SUMS), two).expect("the sums are written");
+        scratch.sums(&(local + &scratch.build(MUSL, b"n")));
         assert_eq!(
             scratch.error(),
             format!(
-                "{SUMS} lists 2 installers, not the installer of azure-double 1.2.3 for one of \
-                 x86_64-unknown-linux-musl or x86_64-unknown-linux-gnu."
+                "{SUMS} lists installers for {MUSL} and {GNU}, not those of the static builds of \
+                 azure-double 1.2.3 or one local build."
             )
         );
     }
@@ -1324,16 +1562,13 @@ mod tests {
     #[test]
     fn refuses_a_file_that_is_unlisted_misnamed_changed_or_unlike_the_others() {
         let scratch = Scratch::new("refused");
-        let target = "x86_64-unknown-linux-musl";
-        let installer = "azure-double-1.2.3-x86_64-unknown-linux-musl-install.sh";
-        let linux = package::archive_name("1.2.3", target);
-        let mac = package::archive_name("1.2.3", "aarch64-apple-darwin");
-        let base = scratch.write(installer, b"#!/bin/sh\n")
-            + &scratch.write(&linux, &archive(target, b"n"));
-        fs::write(scratch.0.join(SUMS), &base).expect("the sums are written");
-        read_release(&scratch.0, "1.2.3".to_owned()).expect("the Linux release alone");
+        let linux = package::archive_name("1.2.3", MUSL);
+        let mac = package::archive_name("1.2.3", MAC);
+        let base = scratch.build(MUSL, b"n");
+        scratch.sums(&base);
+        scratch.read("x86_64");
 
-        let unlisted = scratch.write(&mac, &archive("aarch64-apple-darwin", b"n"));
+        let unlisted = scratch.build(MAC, b"n");
         assert_eq!(
             scratch.error(),
             format!(
@@ -1342,23 +1577,51 @@ mod tests {
             )
         );
 
-        let other_notices = scratch.write(&mac, &archive("aarch64-apple-darwin", b"other"));
-        fs::write(scratch.0.join(SUMS), base.clone() + &other_notices).expect("the sums");
+        let other_notices = scratch.build(MAC, b"other");
+        scratch.sums(&(base.clone() + &other_notices));
         assert_eq!(
             scratch.error(),
             format!("{mac} ships another LICENSE or THIRD-PARTY-NOTICES.txt than {linux}.")
         );
 
-        fs::write(scratch.0.join(SUMS), base.clone() + &unlisted).expect("the sums");
+        scratch.sums(&(base.clone() + &unlisted));
         assert!(
             scratch.error().starts_with(&format!("{mac} has SHA-256 ")),
             "a changed archive"
         );
-
         fs::remove_file(scratch.0.join(&mac)).expect("the archive is removed");
-        let old = package::archive_name("1.2.2", "aarch64-apple-darwin");
+
+        // An arm64 installer that installs other files than its archive's is refused, though
+        // SHA256SUMS lists it.
+        let arm64_installer = package::installer_name("1.2.3", ARM64);
+        let arm64 = scratch.build(ARM64, b"n");
+        let other = scratch.write(
+            &arm64_installer,
+            &test_installer(
+                "1.2.3",
+                ARM64,
+                &test_executable(ARM64),
+                b"license",
+                b"other",
+            ),
+        );
+        let archive_line = arm64.lines().nth(1).expect("the archive line").to_owned() + "\n";
+        scratch.sums(&(base.clone() + &other + &archive_line));
+        assert_eq!(
+            scratch.error(),
+            format!(
+                "{arm64_installer} is not the installer that azure-double 1.2.3 for {ARM64} has \
+                 for the files of {}.",
+                package::archive_name("1.2.3", ARM64)
+            )
+        );
+        fs::remove_file(scratch.0.join(&arm64_installer)).expect("the installer is removed");
+        fs::remove_file(scratch.0.join(package::archive_name("1.2.3", ARM64)))
+            .expect("the archive is removed");
+
+        let old = package::archive_name("1.2.2", MAC);
         let old_line = scratch.write(&old, b"old");
-        fs::write(scratch.0.join(SUMS), base.clone() + &old_line).expect("the sums");
+        scratch.sums(&(base.clone() + &old_line));
         assert_eq!(
             scratch.error(),
             format!(
@@ -1367,11 +1630,7 @@ mod tests {
         );
         fs::remove_file(scratch.0.join(&old)).expect("the archive is removed");
 
-        fs::write(
-            scratch.0.join(SUMS),
-            base.lines().next().expect("a line").to_owned() + "\n",
-        )
-        .expect("the sums");
+        scratch.sums(&(base.lines().next().expect("a line").to_owned() + "\n"));
         fs::remove_file(scratch.0.join(&linux)).expect("the archive is removed");
         assert_eq!(scratch.error(), format!("{SUMS} does not list {linux}."));
     }

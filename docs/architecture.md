@@ -113,7 +113,7 @@ The [portal](../portal) folder sits outside the Cargo workspace. Its `build.mjs`
 
 The workspace pins its toolchain in [rust-toolchain.toml](../rust-toolchain.toml) and its formatting in [rustfmt.toml](../rustfmt.toml).
 
-The [release workflow](releases.md) uses rust-crate-release for version, generated release notes, tag, and GitHub Release changes. Its configuration invokes the existing `cargo xtask ci` checks; the release tool is not a dependency of the shipped executable. Two jobs before it build the macOS and Linux release files with `cargo xtask package` and check them with `cargo xtask artifact-check`, and the release tool attaches those files, as [Release files](releases.md#release-files) describes.
+The [release workflow](releases.md) uses rust-crate-release for version, generated release notes, tag, and GitHub Release changes. Its configuration invokes the existing `cargo xtask ci` checks; the release tool is not a dependency of the shipped executable. Jobs before it build the macOS and Linux release files with `cargo xtask package` and check them with `cargo xtask artifact-check`, and the release tool attaches those files. [Release files](releases.md#release-files) describes the jobs and their order.
 
 ## Service clock
 
