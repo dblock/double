@@ -74,7 +74,7 @@ Tasks:
                  --target aarch64-apple-darwin or x86_64-pc-windows-msvc
                  builds only that target's archive and SHA256SUMS, and
                  --include <directory> --built-from <commit> adds the
-                 macOS archive to the Linux build
+                 macOS and Windows archives to the Linux build
   portal-assets  Build the static portal in portal/dist. --check builds it
                  and fails naming any file it adds, removes, or changes,
                  leaving portal/dist as it found it either way
