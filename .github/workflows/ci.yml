@@ -115,9 +115,10 @@ jobs:
           podman run --detach --name "$PREPARE" --volume "$HOME_VOLUME:/home/dev" "$base" sleep infinity
           podman exec --interactive --env PORTAL=false "$PREPARE" bash -s system < xtask/ci/prepare.sh
           # artifact-check drives the runner's engine through its socket, so the test needs only
-          # the remote client, named podman as the test expects.
+          # the remote client, named podman as the test expects. The test writes a Windows
+          # archive with zip, as if another machine built it.
           podman exec "$PREPARE" bash -euo pipefail -c '
-            tdnf install -y podman-remote
+            tdnf install -y podman-remote zip
             tdnf clean all
             ln -s /usr/bin/podman-remote /usr/local/bin/podman
             useradd --no-create-home --uid 1000 --shell /bin/bash dev

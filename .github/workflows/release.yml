@@ -47,9 +47,58 @@ jobs:
           overwrite: true
           compression-level: 0
 
+  windows-zip:
+    name: Build the Windows archive
+    # The same guard as the macOS job. The release-files job needs both, so it skips when either
+    # skips.
+    if: (github.repository == 'Azure/double' || inputs.dry-run) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the dispatched commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The runner image includes rustup, which installs the toolchain in rust-toolchain.toml.
+      - name: Build the x86_64-pc-windows-msvc archive
+        run: cargo xtask package --target x86_64-pc-windows-msvc --out-dir "$RUNNER_TEMP/package"
+
+      # The same commands as the Windows section of docs/install-cli.md, with the version that
+      # the manifest has.
+      - name: Check that the archived azure-double.exe prints the release version
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).packages |
+            Where-Object name -eq "azure-double" | ForEach-Object version
+          Set-Location "$env:RUNNER_TEMP\package"
+          $name = "azure-double-$version-x86_64-pc-windows-msvc.zip"
+          $rows = @(Get-Content SHA256SUMS | Where-Object { $_ -cmatch '^[0-9a-f]{64}  (.+)$' -and $Matches[1] -ceq $name })
+          if ($rows.Count -ne 1) { throw "SHA256SUMS doesn't list $name exactly once." }
+          $listed = $rows[0].Substring(0, 64)
+          if ((Get-FileHash -Algorithm SHA256 $name).Hash -ne $listed) { throw "$name doesn't match SHA256SUMS." }
+          Expand-Archive $name -DestinationPath "$env:RUNNER_TEMP\extracted" -ErrorAction Stop
+          $printed = @(& "$env:RUNNER_TEMP\extracted\azure-double-$version-x86_64-pc-windows-msvc\bin\azure-double.exe" --version)
+          if ($LASTEXITCODE -ne 0) { throw "azure-double.exe exited with $LASTEXITCODE." }
+          $printed
+          if ($printed.Count -ne 1 -or $printed[0] -cne "azure-double $version") { throw "azure-double.exe printed $printed, not azure-double $version." }
+
+      - name: Upload the archive for the release-files job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-x86_64-pc-windows-msvc
+          path: ${{ runner.temp }}/package/*.zip
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
   release-files:
     name: Build and check the release files
-    needs: macos-archive
+    needs: [macos-archive, windows-zip]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -67,10 +116,16 @@ jobs:
           name: binary-aarch64-apple-darwin
           path: ${{ runner.temp }}/include
 
+      - name: Download the Windows archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-x86_64-pc-windows-msvc
+          path: ${{ runner.temp }}/include
+
       # Builds in the pinned Azure Linux 4 image, which CI and the release job use, so the Linux
       # executable links against that image's C library. The dispatched commit is the release
       # source, because the workflow passes no version to the release tool.
-      - name: Build the Linux files and add the macOS archive
+      - name: Build the Linux files and add the macOS and Windows archives
         run: |
           podman run --rm --volume "$GITHUB_WORKSPACE:/double" --volume "$RUNNER_TEMP:/runner-temp" \
             --workdir /double --env PORTAL=false --env GITHUB_SHA "$(cat "$IMAGE_FILE")" bash -euo pipefail -c '
@@ -79,7 +134,8 @@ jobs:
               cargo xtask package --include /runner-temp/include --built-from "$GITHUB_SHA" --out-dir /runner-temp/release-files'
 
       # The runner image includes Podman and rustup. artifact-check installs and runs the Linux
-      # files in the pinned image with no network, and checks the contents of the macOS archive.
+      # files in the pinned image with no network, and checks the contents of the macOS and
+      # Windows archives.
       - name: Run cargo xtask artifact-check
         run: cargo xtask artifact-check --dir "$RUNNER_TEMP/release-files"
 
