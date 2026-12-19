@@ -218,7 +218,7 @@ The workflow can only read the repository contents. Each action it uses is pinne
 
 ## Releases
 
-Maintainers use the [release workflow](docs/releases.md) to validate the source, update the version, generate release notes from merged pull requests, build the Linux and macOS release files, and create a Git tag and a GitHub Release with the files attached.
+Maintainers use the [release workflow](docs/releases.md) to validate the source, update the version, generate release notes from merged pull requests, build the Linux release files and container images, and create a Git tag and a GitHub Release with the files attached.
 
 ## Submitting a pull request
 

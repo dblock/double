@@ -26,9 +26,6 @@ const RELEASE: &str = "aarch64-unknown-linux-musl";
 const RELEASE: &str = "x86_64-unknown-linux-musl";
 /// The target that `cargo xtask package` builds by default, against the build machine's C library.
 const LOCAL: &str = "x86_64-unknown-linux-gnu";
-/// The release target whose archive the tests build with `tar`, as if another machine built it.
-#[cfg(target_arch = "x86_64")]
-const FOREIGN: &str = "aarch64-apple-darwin";
 /// The release's arm64 Linux target, whose files a test builds around a stand-in executable, as
 /// if an arm64 machine built them.
 #[cfg(target_arch = "x86_64")]
@@ -451,59 +448,6 @@ fn assert_checks_passed(result: &Output, scratch: &Scratch, passed: &[String]) -
     stdout
 }
 
-/// Writes the archive that `cargo xtask package --target aarch64-apple-darwin` would write, with
-/// GNU `tar`: the Linux archive's files, with a stand-in arm64 Mach-O header as the executable.
-#[cfg(target_arch = "x86_64")]
-fn foreign_archive(release: &Release, scratch: &Scratch, dir: &Path) -> String {
-    let unpack = scratch.path("unpack");
-    fs::create_dir(&unpack).expect("the unpack directory is created");
-    let archive = utf8(&release.dir.join(release.archive())).to_owned();
-    succeeded(&run("tar", &["-xzf", &archive], &unpack), "tar -xzf");
-    let stem = format!("azure-double-{}-{FOREIGN}", release.version);
-    fs::rename(unpack.join(release.stem()), unpack.join(&stem)).expect("the folder is renamed");
-    let mut executable = vec![0_u8; 64];
-    executable[..4].copy_from_slice(&0xfeed_facf_u32.to_le_bytes());
-    executable[4..8].copy_from_slice(&0x0100_000c_u32.to_le_bytes());
-    fs::write(unpack.join(&stem).join("bin/azure-double"), executable)
-        .expect("the executable is written");
-    let doc = format!("{stem}/share/doc/azure-double");
-    let directories = [
-        format!("{stem}/"),
-        format!("{stem}/bin/"),
-        format!("{stem}/share/"),
-        format!("{stem}/share/doc/"),
-        format!("{doc}/"),
-    ];
-    let files = [
-        (format!("{stem}/bin/azure-double"), "755"),
-        (format!("{doc}/LICENSE"), "644"),
-        (format!("{doc}/THIRD-PARTY-NOTICES.txt"), "644"),
-    ];
-    for (path, mode) in directories
-        .iter()
-        .map(|path| (path, "755"))
-        .chain(files.iter().map(|(path, mode)| (path, *mode)))
-    {
-        succeeded(&run("chmod", &[mode, path], &unpack), "chmod");
-    }
-    let name = format!("{stem}.tar.gz");
-    let mut args = vec![
-        "--format=ustar".to_owned(),
-        "--owner=0".to_owned(),
-        "--group=0".to_owned(),
-        "--numeric-owner".to_owned(),
-        "--mtime=@0".to_owned(),
-        "--no-recursion".to_owned(),
-        "-czf".to_owned(),
-        utf8(&dir.join(&name)).to_owned(),
-    ];
-    args.extend(directories);
-    args.extend(files.into_iter().map(|(path, _)| path));
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    succeeded(&run("tar", &args, &unpack), "tar -czf");
-    name
-}
-
 /// Runs `cargo xtask package --target aarch64-unknown-linux-musl --out-dir <out>` on this x86-64
 /// machine, as an arm64 machine would. A stand-in for Cargo reports a stand-in arm64 static
 /// executable for the build, the headers that the task checks, and runs the Cargo that runs the
@@ -638,7 +582,6 @@ fn included_files_and_another_version_with_podman() {
     let release = package_for(&scratch.path("linux"), RELEASE);
     let foreign = scratch.path("foreign");
     fs::create_dir(&foreign).expect("the foreign directory is created");
-    let name = foreign_archive(&release, &scratch, &foreign);
     let arm64 = arm64_files(&scratch, &scratch.path("arm64"));
     for file in [arm64.installer(), arm64.archive()] {
         fs::copy(arm64.dir.join(&file), foreign.join(&file)).expect("the arm64 file is copied");
@@ -661,7 +604,7 @@ fn included_files_and_another_version_with_podman() {
         head.trim(),
     ]);
     succeeded(&packaged, "package --include");
-    let included = [arm64.installer(), arm64.archive(), name.clone()];
+    let included = [arm64.installer(), arm64.archive()];
     assert_eq!(
         names(&out),
         BTreeSet::from_iter(
@@ -687,7 +630,7 @@ fn included_files_and_another_version_with_podman() {
             "sha256sum --check"
         ),
         format!(
-            "{}: OK\n{}: OK\n{}: OK\n{}: OK\n{name}: OK\n",
+            "{}: OK\n{}: OK\n{}: OK\n{}: OK\n",
             release.installer(),
             release.archive(),
             arm64.installer(),

@@ -2,7 +2,7 @@
 
 Maintainers release Azure Double through the [Release workflow](../.github/workflows/release.yml). The workflow builds and checks the release files. It uses [rust-crate-release](https://github.com/dblock/rust-crate-release) to validate the source, prepare the version and generated notes, push the release source and tag, create a GitHub Release with the checked files attached, and prepare the next development version.
 
-This is a **GitHub-only release**. It does not publish to crates.io, and the workspace's `publish = false` policy stays in place. GitHub provides source archives for the release tag. The release attaches the files that [cargo xtask package](xtask.md#cargo-xtask-package) builds, as [Release files](#release-files) describes: the Linux x86-64 and arm64 installers and archives, whose executables are static as the [CLI guide](install-cli.md) describes, the macOS arm64 archive, `SHA256SUMS`, and the release tool's list of the files.
+This is a **GitHub-only release**. It does not publish to crates.io, and the workspace's `publish = false` policy stays in place. GitHub provides source archives for the release tag. The release attaches the files that [cargo xtask package](xtask.md#cargo-xtask-package) builds, as [Release files](#release-files) describes: the Linux x86-64 and arm64 installers and archives, whose executables are static as the [CLI guide](install-cli.md) describes, the Linux x86-64 and arm64 [container images](container-image.md), `SHA256SUMS`, and the release tool's list of the files. A release has no Windows or macOS files. On a Mac, run the arm64 container image, as [Run a release image](container-image.md#run-a-release-image) describes.
 
 ## Set up release access
 
@@ -33,7 +33,7 @@ No crates.io account, registry token, or trusted publisher is needed. The workfl
    gh run download <run-id> --repo Azure/double --name rcr-release-<run-id>-<attempt> --dir dry-run
    ```
 
-   Check that `createdAt` matches the dispatch you just made. The second command lists the run's artifacts. Use the attempt whose result you checked in `gh run view`. The attempt is 1 unless the run was rerun, and an attempt that failed before its `release` job uploaded files has no `rcr-release` artifact. The artifact also holds the [release files](#release-files) that the real release attaches. Check that `SHA256SUMS` lists both Linux installers, the three archives, and both container images with the version you set in step 2, and that the run's `Build and check the release files` job passed:
+   Check that `createdAt` matches the dispatch you just made. The second command lists the run's artifacts. Use the attempt whose result you checked in `gh run view`. The attempt is 1 unless the run was rerun, and an attempt that failed before its `release` job uploaded files has no `rcr-release` artifact. The artifact also holds the [release files](#release-files) that the real release attaches. Check that `SHA256SUMS` lists both Linux installers, both archives, and both container images with the version you set in step 2, and that the run's `Build and check the release files` job passed:
 
    ```shell
    gh run view <run-id> --repo Azure/double
@@ -87,22 +87,16 @@ The following sequence separates local preparation from changes to the GitHub re
 sequenceDiagram
     actor Maintainer
     participant Actions as Release workflow
-    participant Mac as macOS job
     participant Arm as Linux arm64 job
     participant Files as Release-files job
     participant Tool as rust-crate-release
     participant GitHub
     Maintainer->>Actions: Dispatch on default branch
-    par macOS archive
-        Actions->>Mac: Build the macOS archive
-        Mac->>GitHub: Upload binary-aarch64-apple-darwin
-    and Linux arm64 files
-        Actions->>Arm: Build and check the Linux arm64 files
-        Arm->>Arm: Build the arm64 files and image, run artifact-check
-        Arm->>GitHub: Upload linux-arm64-files
-    end
+    Actions->>Arm: Build and check the Linux arm64 files
+    Arm->>Arm: Build the arm64 files and image, run artifact-check
+    Arm->>GitHub: Upload linux-arm64-files
     Actions->>Files: Build and check the release files
-    Files->>GitHub: Download binary-aarch64-apple-darwin and linux-arm64-files
+    Files->>GitHub: Download linux-arm64-files
     Files->>Files: Build the Linux x86-64 files and image, run artifact-check
     Files->>GitHub: Upload release-files
     Actions->>Tool: Prepare version
@@ -127,18 +121,17 @@ sequenceDiagram
 
 ## Release files
 
-The release workflow runs four jobs. The macOS and Linux arm64 jobs run side by side, and each later job starts only when the jobs before it pass, so the release attaches only files that passed every check:
+The release workflow runs three jobs. Each job starts only when the job before it passes, so the release attaches only files that passed every check:
 
-1. `Build the macOS archive` runs on a `macos-26` runner, which has Apple silicon. It checks out the dispatched commit and runs `cargo xtask package --target aarch64-apple-darwin`. It unpacks the archive and checks that its `azure-double --version` prints the manifest's version. The runner image includes rustup, which installs the toolchain in [rust-toolchain.toml](../rust-toolchain.toml). The job uploads the archive as a workflow artifact named `binary-aarch64-apple-darwin`.
-2. `Build and check the Linux arm64 files` runs on an `ubuntu-24.04-arm` runner, which has an arm64 CPU. In the arm64 variant of the pinned Azure Linux 4 image, it runs the `system`, `tools`, and `musl` steps of [xtask/ci/prepare.sh](../xtask/ci/prepare.sh), then `cargo xtask package --target aarch64-unknown-linux-musl`. That builds the static arm64 installer and archive, and their `SHA256SUMS`. On the runner, the job runs [cargo xtask image](xtask.md#cargo-xtask-image), which builds the arm64 [container image](container-image.md) around the executable of the checked archive and adds `azure-double-<version>-linux-arm64.tar.gz` to `SHA256SUMS`. It then runs [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check), which installs and runs the arm64 files with Podman, in the arm64 variants of the pinned Azure Linux 4 image and of the other distribution images that `xtask/ci/distribution-images` pins, and loads and runs the arm64 image. The job uploads the four files as a workflow artifact named `linux-arm64-files`.
-3. `Build and check the release files` runs on an `ubuntu-24.04` runner. It checks the arm64 files against the `SHA256SUMS` that their job checked. In the pinned Azure Linux 4 image, it runs the `system`, `tools`, and `musl` steps of [xtask/ci/prepare.sh](../xtask/ci/prepare.sh), then `cargo xtask package --target x86_64-unknown-linux-musl --include <directory> --built-from <dispatched commit>`, with the macOS archive and the arm64 installer, archive, and image in the directory. That builds the static x86-64 installer and archive, checks the other files, and writes `SHA256SUMS` for the six files. The `musl` step builds the musl C library from its release source, pinned by version and SHA-256, for the C code in ring and aws-lc-sys. On the runner, the job runs `cargo xtask image`, which builds the x86-64 image and adds `azure-double-<version>-linux-amd64.tar.gz` to `SHA256SUMS`. It then runs [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check), which installs and runs the x86-64 files with Podman, in the pinned Azure Linux 4 image and in the other distribution images, loads and runs the x86-64 image, and checks the files of the other targets without running them. A separate step runs `azure-double --version` from the unpacked x86-64 archive in the pinned image and compares it with the manifest's version. The job uploads the eight files as a workflow artifact named `release-files`.
-4. `release` runs rust-crate-release in the Azure Linux 4 container. After it prepares the release source, it runs the `package-command` from the [release configuration](../rcr.toml). The command downloads `release-files` through the [GitHub REST API for artifacts](https://docs.github.com/en/rest/actions/artifacts), with the token that the release tool passes to it, into an empty `target/release-assets`. It builds nothing. The `assets` setting selects every file in that directory, and the release tool adds `azure-double-<version>.assets.json`, which lists their sizes and SHA-256 checksums. Its `artifact-check-command` checks that the files the release tool retained match `SHA256SUMS`, and that `SHA256SUMS` lists exactly the two installers, the three archives, and the two images of the release version.
+1. `Build and check the Linux arm64 files` runs on an `ubuntu-24.04-arm` runner, which has an arm64 CPU. In the arm64 variant of the pinned Azure Linux 4 image, it runs the `system`, `tools`, and `musl` steps of [xtask/ci/prepare.sh](../xtask/ci/prepare.sh), then `cargo xtask package --target aarch64-unknown-linux-musl`. That builds the static arm64 installer and archive, and their `SHA256SUMS`. On the runner, the job runs [cargo xtask image](xtask.md#cargo-xtask-image), which builds the arm64 [container image](container-image.md) around the executable of the checked archive and adds `azure-double-<version>-linux-arm64.tar.gz` to `SHA256SUMS`. It then runs [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check), which installs and runs the arm64 files with Podman, in the arm64 variants of the pinned Azure Linux 4 image and of the other distribution images that `xtask/ci/distribution-images` pins, and loads and runs the arm64 image. The job uploads the four files as a workflow artifact named `linux-arm64-files`.
+2. `Build and check the release files` runs on an `ubuntu-24.04` runner. It checks the arm64 files against the `SHA256SUMS` that their job checked. In the pinned Azure Linux 4 image, it runs the `system`, `tools`, and `musl` steps of [xtask/ci/prepare.sh](../xtask/ci/prepare.sh), then `cargo xtask package --target x86_64-unknown-linux-musl --include <directory> --built-from <dispatched commit>`, with the arm64 installer, archive, and image in the directory. That builds the static x86-64 installer and archive, checks the arm64 files, and writes `SHA256SUMS` for the five files. The `musl` step builds the musl C library from its release source, pinned by version and SHA-256, for the C code in ring and aws-lc-sys. On the runner, the job runs `cargo xtask image`, which builds the x86-64 image and adds `azure-double-<version>-linux-amd64.tar.gz` to `SHA256SUMS`. It then runs [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check), which installs and runs the x86-64 files with Podman, in the pinned Azure Linux 4 image and in the other distribution images, loads and runs the x86-64 image, and checks the arm64 files without running them. A separate step runs `azure-double --version` from the unpacked x86-64 archive in the pinned image and compares it with the manifest's version. The job uploads the seven files as a workflow artifact named `release-files`.
+3. `release` runs rust-crate-release in the Azure Linux 4 container. After it prepares the release source, it runs the `package-command` from the [release configuration](../rcr.toml). The command downloads `release-files` through the [GitHub REST API for artifacts](https://docs.github.com/en/rest/actions/artifacts), with the token that the release tool passes to it, into an empty `target/release-assets`. It builds nothing. The `assets` setting selects every file in that directory, and the release tool adds `azure-double-<version>.assets.json`, which lists their sizes and SHA-256 checksums. Its `artifact-check-command` checks that the files the release tool retained match `SHA256SUMS`, and that `SHA256SUMS` lists exactly the two installers, the two archives, and the two images of the release version.
 
 The files come from the dispatched commit, and the release tool releases the manifest's version from the same commit, because the workflow passes it no version. When preparation changes a version line, the release job's check stops the release, since the file names carry the old version.
 
 If you rerun only `release`, it downloads the existing `release-files` artifact from that run. Rerunning the build jobs replaces their earlier uploads. A new dispatch builds and checks new files.
 
-The macOS, Linux arm64, and release-files jobs run on dry runs too, so a dry run's `rcr-release` artifact holds both installers, the three archives, both images, and `SHA256SUMS`, the same eight files as the run's `release-files` artifact. The `rcr-release` artifact also holds the release tool's inventory and recovery files.
+The Linux arm64 and release-files jobs run on dry runs too, so a dry run's `rcr-release` artifact holds both installers, both archives, both images, and `SHA256SUMS`, the same seven files as the run's `release-files` artifact. The `rcr-release` artifact also holds the release tool's inventory and recovery files.
 
 ## Recover a failed run
 

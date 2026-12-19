@@ -8,12 +8,11 @@
 //!
 //! Without `--target`, the task builds for [`release::LOCAL_TARGET`], linked against the build
 //! machine's C library. `--target` with one of [`release::STATIC_TARGETS`] builds a static Linux
-//! executable on a machine of that architecture, and needs musl's C compiler. With a target that
-//! isn't Linux, the task builds only the archive for it, on a machine of that target.
-//! `--include` adds the files of the other release targets to the build of the first one in
-//! [`release::TARGETS`], after checking them. `--built-from <commit>` checks that the working
-//! tree matches `HEAD`, and that `HEAD` differs from the commit that the caller says built those
-//! files only in release version lines.
+//! executable on a machine of that architecture, and needs musl's C compiler. `--include` adds
+//! the files of the other release target to the build of the first one in
+//! [`release::STATIC_TARGETS`], after checking them. `--built-from <commit>` checks that the
+//! working tree matches `HEAD`, and that `HEAD` differs from the commit that the caller says
+//! built those files only in release version lines.
 
 mod archive;
 mod built_from;
@@ -110,11 +109,6 @@ pub fn stem(version: &str, target: &str) -> String {
 /// The file name of the installer for `target`, one of [`LINUX_TARGETS`].
 pub fn installer_name(version: &str, target: &str) -> String {
     format!("{}-install.sh", stem(version, target))
-}
-
-/// Whether the build for `target` writes an installer: whether it is one of [`LINUX_TARGETS`].
-pub fn has_installer(target: &str) -> bool {
-    LINUX_TARGETS.contains(&target)
 }
 
 /// Whether `target` links its C library statically, so its executable loads no shared library.
@@ -225,16 +219,11 @@ fn loads_shared_libraries(bytes: &[u8]) -> Option<bool> {
     Some(needs)
 }
 
-/// Whether `bytes` is an executable for `target`, by its format and the machine it names: a
-/// 64-bit Mach-O file for arm64 on macOS, or an ELF file for the target's CPU, arm64 or x86-64,
-/// on Linux. For a static target, the ELF file must also load no shared library.
+/// Whether `bytes` is an executable for `target`: an ELF file for the target's CPU, arm64 or
+/// x86-64. For a static target, the file must also load no shared library.
 fn is_executable_for(target: &str, bytes: &[u8]) -> bool {
-    if target.contains("-apple-") {
-        u32_at(bytes, 0) == Some(0xfeed_facf) && u32_at(bytes, 4) == Some(0x0100_000c)
-    } else {
-        is_elf_for(target, bytes)
-            && (!is_static(target) || loads_shared_libraries(bytes) == Some(false))
-    }
+    is_elf_for(target, bytes)
+        && (!is_static(target) || loads_shared_libraries(bytes) == Some(false))
 }
 
 /// Why `bytes`, the executable in the file `name`, isn't one for `target`, or `None` when it is.
@@ -342,11 +331,11 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
         ));
     }
     let include = match (include_dir, built_from) {
-        (Some(dir), Some(commit)) if target == release::TARGETS[0] => Some((dir, commit)),
+        (Some(dir), Some(commit)) if target == release::STATIC_TARGETS[0] => Some((dir, commit)),
         (Some(_), Some(_)) => {
             return Err(format!(
                 "--include works only for {}, the first release target.",
-                release::TARGETS[0]
+                release::STATIC_TARGETS[0]
             ));
         }
         (None, None) => None,
@@ -414,10 +403,11 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error
         None => Vec::new(),
     };
     let out_dir = out_dir.unwrap_or_else(|| default_out_dir(&metadata));
-    let mut names = vec![archive_name(version, &target), SUMS.to_owned()];
-    if has_installer(&target) {
-        names.push(installer_name(version, &target));
-    }
+    let mut names = vec![
+        archive_name(version, &target),
+        SUMS.to_owned(),
+        installer_name(version, &target),
+    ];
     names.extend(included.iter().map(|(name, _)| name.clone()));
     // Stop before the build, so a stale file never sits beside a SHA256SUMS that omits it.
     others_in(&out_dir, &names)?;
@@ -435,17 +425,16 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error
     others_in(&out_dir, &names)?;
 
     fs::create_dir_all(&out_dir)?;
-    let mut artifacts = Vec::new();
-    if has_installer(&target) {
-        artifacts.push((
+    let mut artifacts = vec![
+        (
             installer_name(version, &target),
             installer(version, &target, &files)?,
-        ));
-    }
-    artifacts.push((
-        archive_name(version, &target),
-        archive(&stem(version, &target), &files)?,
-    ));
+        ),
+        (
+            archive_name(version, &target),
+            archive(&stem(version, &target), &files)?,
+        ),
+    ];
     artifacts.extend(included);
     let mut sums = String::new();
     for (name, bytes) in &artifacts {
@@ -572,11 +561,11 @@ fn others_in(dir: &Path, names: &[String]) -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// Reads the files of each release target after the first from `dir`: its archive, the installer
-/// of a Linux one, and the container image of a static one when `dir` holds it. Checks that each
-/// archive is this version's archive for its target and ships this build's `license` and
-/// `notices`, that each installer is the one this task writes for the files of its archive, and
-/// that each image is the image around the archive's executable. Any other `.tar.gz` or
+/// Reads the files of each release target after the first from `dir`: its installer, its archive,
+/// and its container image when `dir` holds it. Checks that each archive is this version's
+/// archive for its target and ships this build's `license` and `notices`, that each installer is
+/// the one this task writes for the files of its archive, and that each image is the image around
+/// the archive's executable. Any other `.tar.gz` or
 /// `-install.sh` file in `dir` fails, so a file of another version can't go unnoticed.
 fn included(
     dir: &Path,
@@ -584,18 +573,16 @@ fn included(
     license: &[u8],
     notices: &[u8],
 ) -> Result<Vec<Artifact>, Box<dyn Error>> {
-    let others = &release::TARGETS[1..];
+    let others = &release::STATIC_TARGETS[1..];
     let names: Vec<String> = others
         .iter()
-        .filter(|target| has_installer(target))
-        .map(|target| installer_name(version, target))
-        .chain(others.iter().map(|target| archive_name(version, target)))
-        .chain(
-            others
-                .iter()
-                .filter(|target| is_static(target))
-                .map(|target| image_name(version, target)),
-        )
+        .flat_map(|target| {
+            [
+                installer_name(version, target),
+                archive_name(version, target),
+                image_name(version, target),
+            ]
+        })
         .collect();
     let listing =
         fs::read_dir(dir).map_err(|error| format!("could not read {}: {error}", dir.display()))?;
@@ -642,19 +629,17 @@ fn included(
                 );
             }
         };
-        let image_bytes = if is_static(target) && present {
+        let image_bytes = if present {
             let image_bytes = read(&image)?;
             check_image(&image, &image_bytes, version, target, &contents.executable)?;
             Some(image_bytes)
         } else {
             None
         };
-        if has_installer(target) {
-            let installer = installer_name(version, target);
-            let installer_bytes = read(&installer)?;
-            check_installer(&installer, &installer_bytes, version, target, contents)?;
-            files.push((installer, installer_bytes));
-        }
+        let installer = installer_name(version, target);
+        let installer_bytes = read(&installer)?;
+        check_installer(&installer, &installer_bytes, version, target, contents)?;
+        files.push((installer, installer_bytes));
         files.push((name, bytes));
         if let Some(image_bytes) = image_bytes {
             files.push((image, image_bytes));
@@ -1051,27 +1036,20 @@ pub(crate) fn test_installer(
 /// The headers of an executable for `target`, as [`is_executable_for`] reads them.
 #[cfg(test)]
 pub(crate) fn test_executable(target: &str) -> Vec<u8> {
-    if target.contains("-apple-") {
-        let mut bytes = vec![0; 0x90];
-        bytes[..4].copy_from_slice(&0xfeed_facf_u32.to_le_bytes());
-        bytes[4..8].copy_from_slice(&0x0100_000c_u32.to_le_bytes());
-        bytes
-    } else {
-        // An executable's ELF header and one program header, for a loadable segment of the
-        // whole file that holds code, so the file names no interpreter and needs no library.
-        let mut bytes = vec![0; 0x40 + 56];
-        bytes[..6].copy_from_slice(b"\x7fELF\x02\x01");
-        bytes[16..18].copy_from_slice(&2_u16.to_le_bytes());
-        bytes[18..20].copy_from_slice(&elf_machine(target).to_le_bytes());
-        bytes[0x20..0x28].copy_from_slice(&0x40_u64.to_le_bytes());
-        bytes[0x36..0x38].copy_from_slice(&56_u16.to_le_bytes());
-        bytes[0x38..0x3a].copy_from_slice(&1_u16.to_le_bytes());
-        bytes[0x40..0x44].copy_from_slice(&1_u32.to_le_bytes());
-        bytes[0x44..0x48].copy_from_slice(&5_u32.to_le_bytes());
-        bytes[0x60..0x68].copy_from_slice(&(0x40_u64 + 56).to_le_bytes());
-        bytes[0x68..0x70].copy_from_slice(&(0x40_u64 + 56).to_le_bytes());
-        bytes
-    }
+    // An executable's ELF header and one program header, for a loadable segment of the whole
+    // file that holds code, so the file names no interpreter and needs no library.
+    let mut bytes = vec![0; 0x40 + 56];
+    bytes[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    bytes[16..18].copy_from_slice(&2_u16.to_le_bytes());
+    bytes[18..20].copy_from_slice(&elf_machine(target).to_le_bytes());
+    bytes[0x20..0x28].copy_from_slice(&0x40_u64.to_le_bytes());
+    bytes[0x36..0x38].copy_from_slice(&56_u16.to_le_bytes());
+    bytes[0x38..0x3a].copy_from_slice(&1_u16.to_le_bytes());
+    bytes[0x40..0x44].copy_from_slice(&1_u32.to_le_bytes());
+    bytes[0x44..0x48].copy_from_slice(&5_u32.to_le_bytes());
+    bytes[0x60..0x68].copy_from_slice(&(0x40_u64 + 56).to_le_bytes());
+    bytes[0x68..0x70].copy_from_slice(&(0x40_u64 + 56).to_le_bytes());
+    bytes
 }
 
 #[cfg(test)]
@@ -1492,11 +1470,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_linux_targets_have_an_installer() {
-        assert_eq!(
-            release::BUILD_TARGETS.map(has_installer),
-            [true, true, true, false]
-        );
+    fn names_the_installer_and_tells_the_static_targets() {
         assert_eq!(
             installer_name("1.2.3", "aarch64-unknown-linux-musl"),
             "azure-double-1.2.3-aarch64-unknown-linux-musl-install.sh"
@@ -1518,20 +1492,20 @@ mod tests {
         assert_eq!(
             parse(args(&[
                 "--target",
-                "aarch64-apple-darwin",
+                "aarch64-unknown-linux-musl",
                 "--out-dir",
                 "out"
             ])),
             Ok(Options {
                 out_dir: Some(PathBuf::from("out")),
-                target: "aarch64-apple-darwin".to_owned(),
+                target: "aarch64-unknown-linux-musl".to_owned(),
                 include: None
             })
         );
         assert_eq!(
             parse(args(&[
                 "--target",
-                release::TARGETS[0],
+                release::STATIC_TARGETS[0],
                 "--include",
                 "binaries",
                 "--built-from",
@@ -1539,7 +1513,7 @@ mod tests {
             ])),
             Ok(Options {
                 out_dir: None,
-                target: release::TARGETS[0].to_owned(),
+                target: release::STATIC_TARGETS[0].to_owned(),
                 include: Some((PathBuf::from("binaries"), "abc123".to_owned()))
             })
         );
@@ -1551,8 +1525,7 @@ mod tests {
             parse(args(&["--target", "riscv64gc-unknown-linux-gnu"])),
             Err(
                 "--target must be one of x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl, \
-                 aarch64-unknown-linux-musl, aarch64-apple-darwin, not \
-                 riscv64gc-unknown-linux-gnu."
+                 aarch64-unknown-linux-musl, not riscv64gc-unknown-linux-gnu."
                     .to_owned()
             )
         );
@@ -1562,7 +1535,7 @@ mod tests {
         );
         for target in release::BUILD_TARGETS
             .into_iter()
-            .filter(|target| *target != release::TARGETS[0])
+            .filter(|target| *target != release::STATIC_TARGETS[0])
         {
             assert_eq!(
                 parse(args(&[
@@ -1575,7 +1548,7 @@ mod tests {
                 ])),
                 Err(format!(
                     "--include works only for {}, the first release target.",
-                    release::TARGETS[0]
+                    release::STATIC_TARGETS[0]
                 ))
             );
         }
@@ -1610,26 +1583,27 @@ mod tests {
                 (test_executable(target), &b"license"[..], &b"notices"[..])
             );
         }
-        let mac = test_archive(
+        let arm64 = release::STATIC_ARM64_TARGET;
+        let bytes = test_archive(
             "1.2.3",
-            "aarch64-apple-darwin",
-            &test_executable("aarch64-apple-darwin"),
+            arm64,
+            &test_executable(arm64),
             b"license",
             b"notices",
         );
-        let entries = archive::entries(&mac).expect("the entries");
+        let entries = archive::entries(&bytes).expect("the entries");
         assert!(
             entries.iter().any(|entry| entry.path
-                == "azure-double-1.2.3-aarch64-apple-darwin/bin/azure-double"
+                == "azure-double-1.2.3-aarch64-unknown-linux-musl/bin/azure-double"
                 && entry.mode == 0o755),
-            "the macOS archive holds bin/azure-double"
+            "the arm64 archive holds bin/azure-double"
         );
     }
 
     #[test]
     fn check_archive_rejects_another_version_target_or_executable() {
-        let mac = "aarch64-apple-darwin";
-        let bytes = test_archive("1.2.3", mac, &test_executable(mac), b"l", b"n");
+        let arm64 = release::STATIC_ARM64_TARGET;
+        let bytes = test_archive("1.2.3", arm64, &test_executable(arm64), b"l", b"n");
         let error = |bytes: &[u8], version, target| {
             check_archive("file.tar.gz", bytes, version, target)
                 .err()
@@ -1637,11 +1611,12 @@ mod tests {
                 .to_string()
         };
 
-        let other_version = error(&bytes, "1.2.4", mac);
+        let other_version = error(&bytes, "1.2.4", arm64);
         assert!(
             other_version.starts_with(
                 "file.tar.gz does not hold the files of azure-double 1.2.4 for \
-                 aarch64-apple-darwin: it holds azure-double-1.2.3-aarch64-apple-darwin/, "
+                 aarch64-unknown-linux-musl: it holds \
+                 azure-double-1.2.3-aarch64-unknown-linux-musl/, "
             ),
             "{other_version}"
         );
@@ -1650,17 +1625,15 @@ mod tests {
             other_target.starts_with("file.tar.gz does not hold the files of azure-double 1.2.3"),
             "{other_target}"
         );
-        let mut intel = test_executable(mac);
-        intel[4..8].copy_from_slice(&0x0100_0007_u32.to_le_bytes());
-        let intel = test_archive("1.2.3", mac, &intel, b"l", b"n");
+        let script = test_archive("1.2.3", arm64, b"#!/bin/sh\n", b"l", b"n");
         assert_eq!(
-            error(&intel, "1.2.3", mac),
-            "file.tar.gz holds no executable for aarch64-apple-darwin."
+            error(&script, "1.2.3", arm64),
+            "file.tar.gz holds no executable for aarch64-unknown-linux-musl."
         );
-        let elf = test_archive("1.2.3", mac, &test_executable(DEFAULT_TARGET), b"l", b"n");
+        let x86_64 = test_archive("1.2.3", arm64, &test_executable(DEFAULT_TARGET), b"l", b"n");
         assert_eq!(
-            error(&elf, "1.2.3", mac),
-            "file.tar.gz holds no executable for aarch64-apple-darwin."
+            error(&x86_64, "1.2.3", arm64),
+            "file.tar.gz holds no executable for aarch64-unknown-linux-musl."
         );
         let musl = "x86_64-unknown-linux-musl";
         let dynamic = test_archive("1.2.3", musl, &dynamic_executable(), b"l", b"n");
@@ -1669,13 +1642,13 @@ mod tests {
             "file.tar.gz holds an executable for x86_64-unknown-linux-musl that loads shared \
              libraries, so it is not static."
         );
-        let mac_in_musl = test_archive("1.2.3", musl, &test_executable(mac), b"l", b"n");
+        let arm64_in_musl = test_archive("1.2.3", musl, &test_executable(arm64), b"l", b"n");
         assert_eq!(
-            error(&mac_in_musl, "1.2.3", musl),
+            error(&arm64_in_musl, "1.2.3", musl),
             "file.tar.gz holds no executable for x86_64-unknown-linux-musl."
         );
         assert!(
-            error(b"not gzip", "1.2.3", mac).starts_with("file.tar.gz is not a tar.gz archive: "),
+            error(b"not gzip", "1.2.3", arm64).starts_with("file.tar.gz is not a tar.gz archive: "),
         );
     }
 
@@ -1683,14 +1656,15 @@ mod tests {
     fn a_header_whose_checksum_does_not_match_is_refused() {
         use std::io::Read as _;
 
-        let target = "aarch64-apple-darwin";
+        let target = release::STATIC_ARM64_TARGET;
         let bytes = test_archive("1.2.3", target, &test_executable(target), b"l", b"n");
         let mut tar = Vec::new();
         flate2::read::GzDecoder::new(bytes.as_slice())
             .read_to_end(&mut tar)
             .expect("the archive decompresses");
-        // The second header names azure-double-1.2.3-aarch64-apple-darwin/bin/; make it bim/.
-        let at = BLOCK + "azure-double-1.2.3-aarch64-apple-darwin/bi".len();
+        // The second header names azure-double-1.2.3-aarch64-unknown-linux-musl/bin/; make it
+        // bim/.
+        let at = BLOCK + "azure-double-1.2.3-aarch64-unknown-linux-musl/bi".len();
         assert_eq!(tar[at], b'n');
         tar[at] = b'm';
         let mut gzip = GzBuilder::new().write(Vec::new(), Compression::best());
@@ -1704,7 +1678,7 @@ mod tests {
         assert!(
             error.starts_with(
                 "file.tar.gz is not a tar.gz archive: the header of \
-                 azure-double-1.2.3-aarch64-apple-darwin/bim/ has checksum "
+                 azure-double-1.2.3-aarch64-unknown-linux-musl/bim/ has checksum "
             ),
             "{error}"
         );
@@ -1714,7 +1688,7 @@ mod tests {
     fn a_header_that_is_not_posix_ustar_is_refused() {
         use std::io::Read as _;
 
-        let target = "aarch64-apple-darwin";
+        let target = release::STATIC_ARM64_TARGET;
         let bytes = test_archive("1.2.3", target, &test_executable(target), b"l", b"n");
         let mut tar = Vec::new();
         flate2::read::GzDecoder::new(bytes.as_slice())
@@ -1739,7 +1713,7 @@ mod tests {
         assert_eq!(
             error,
             "file.tar.gz is not a tar.gz archive: the header of \
-             azure-double-1.2.3-aarch64-apple-darwin/ isn't a POSIX ustar header"
+             azure-double-1.2.3-aarch64-unknown-linux-musl/ isn't a POSIX ustar header"
         );
     }
 
@@ -1747,7 +1721,7 @@ mod tests {
     fn bytes_after_the_archive_are_refused() {
         use std::io::Read as _;
 
-        let target = "aarch64-apple-darwin";
+        let target = release::STATIC_ARM64_TARGET;
         let bytes = test_archive("1.2.3", target, &test_executable(target), b"l", b"n");
         let error = |bytes: &[u8]| {
             check_archive("file.tar.gz", bytes, "1.2.3", target)
@@ -1780,7 +1754,7 @@ mod tests {
     #[test]
     fn a_long_path_reads_back_from_the_prefix_and_name_fields() {
         let path = "share/doc/azure-double/a-file-name-long-enough-to-need-the-ustar-prefix-field-of-the-header.txt";
-        let stem = stem("1.2.3", "aarch64-apple-darwin");
+        let stem = stem("1.2.3", release::STATIC_ARM64_TARGET);
         let bytes = archive(
             &stem,
             &[File {
@@ -1856,13 +1830,16 @@ mod tests {
     /// with a stand-in executable, and returns each file's name and bytes, the installer first.
     fn write_target(dir: &Path, version: &str, target: &str, notices: &[u8]) -> Vec<Artifact> {
         let files = files(test_executable(target), b"l".to_vec(), notices.to_vec());
-        let mut written = Vec::new();
-        if has_installer(target) {
-            let bytes = installer(version, target, &files).expect("the installer");
-            written.push((installer_name(version, target), bytes));
-        }
-        let bytes = archive(&stem(version, target), &files).expect("the archive");
-        written.push((archive_name(version, target), bytes));
+        let written = vec![
+            (
+                installer_name(version, target),
+                installer(version, target, &files).expect("the installer"),
+            ),
+            (
+                archive_name(version, target),
+                archive(&stem(version, target), &files).expect("the archive"),
+            ),
+        ];
         for (name, bytes) in &written {
             fs::write(dir.join(name), bytes).expect("the file is written");
         }
@@ -1877,17 +1854,16 @@ mod tests {
                 .expect_err("the files are refused")
                 .to_string()
         };
-        let arm64 = write_target(&scratch.0, "1.2.3", release::STATIC_ARM64_TARGET, b"n");
         assert!(
             error(b"n").starts_with("could not read "),
-            "the macOS archive is missing"
+            "the arm64 archive is missing"
         );
 
-        let mac = write_target(&scratch.0, "1.2.3", release::MACOS_TARGET, b"n");
+        let arm64 = write_target(&scratch.0, "1.2.3", release::STATIC_ARM64_TARGET, b"n");
         fs::write(scratch.0.join(SUMS), "not an archive").expect("another file is written");
         assert_eq!(
             included(&scratch.0, "1.2.3", b"l", b"n").expect("the files"),
-            [arm64.clone(), mac].concat()
+            arm64
         );
         assert_eq!(
             error(b"other notices"),
@@ -1938,7 +1914,7 @@ mod tests {
                 error(b"n"),
                 format!(
                     "{} holds {old}, which is not a file of azure-double 1.2.3 for \
-                     aarch64-unknown-linux-musl or aarch64-apple-darwin.",
+                     aarch64-unknown-linux-musl.",
                     scratch.0.display()
                 )
             );
@@ -1951,14 +1927,13 @@ mod tests {
     fn included_reads_the_image_of_the_arm64_build_when_the_directory_holds_it() {
         let scratch = Scratch::new("included-image");
         let arm64 = write_target(&scratch.0, "1.2.3", release::STATIC_ARM64_TARGET, b"n");
-        let mac = write_target(&scratch.0, "1.2.3", release::MACOS_TARGET, b"n");
         let target = release::STATIC_ARM64_TARGET;
         let name = image_name("1.2.3", target);
         let (bytes, _) = test_image("1.2.3", target, &test_executable(target));
         fs::write(scratch.0.join(&name), &bytes).expect("the image is written");
         assert_eq!(
             included(&scratch.0, "1.2.3", b"l", b"n").expect("the files"),
-            [arm64, vec![(name.clone(), bytes)], mac].concat()
+            [arm64, vec![(name.clone(), bytes)]].concat()
         );
 
         // An image around another executable, such as the x86-64 one, is refused.
@@ -2009,16 +1984,9 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(
-        all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
-        all(target_os = "macos", target_arch = "aarch64")
-    ))]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
     fn this_test_executable_is_one_for_its_own_target() {
-        let target = if cfg!(target_os = "linux") {
-            "x86_64-unknown-linux-gnu"
-        } else {
-            "aarch64-apple-darwin"
-        };
+        let target = "x86_64-unknown-linux-gnu";
         let path = std::env::current_exe().expect("the test executable's path");
         let bytes = fs::read(&path).expect("the test executable");
         assert!(is_executable_for(target, &bytes), "{}", path.display());

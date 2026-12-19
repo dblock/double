@@ -21,7 +21,7 @@ Both install the same files under a prefix: the executable `bin/azure-double`, a
 
 To make the three files from a source checkout on x86-64, follow the build step in [Install on Linux](getting-started.md#install-on-linux). On arm64 Linux, build them with `cargo xtask package --target aarch64-unknown-linux-musl` after you install musl's C compiler, as [cargo xtask package](xtask.md#cargo-xtask-package) describes, and run the commands below from `target/package` with that target in the file names. Run the checks and installer below from `target/package`, or from the directory that holds all three files if you already have them. The installer needs no network, compiler, or container engine. It needs only `sh` and the core utilities `id`, `mkdir`, `tail`, `head`, `wc`, `chmod`, `mv`, and `rm`, so it also works where `tar` and `gzip` aren't installed, as in the [Azure Linux](https://learn.microsoft.com/en-us/azure/azure-linux/) 4 core image. Then run `azure-double` in the same shell.
 
-A GitHub Release of Azure Double also holds `azure-double-<version>-aarch64-apple-darwin.tar.gz`, the same files built for macOS on Apple silicon, and a container image for each Linux architecture, which [Run a release image](container-image.md#run-a-release-image) describes. Its `SHA256SUMS` lists that archive, the images, and the files of both Linux targets. When you downloaded only the Linux files for your machine from a release, check them with `grep -- "-$(uname -m)-unknown-linux-musl" SHA256SUMS | sha256sum -c` in place of the first command below, and confirm that both Linux files print `OK` before you run the installer. It checks only the lines of those files, so it doesn't fail on the files you didn't download, and it also works with BusyBox's `sha256sum` in Alpine. The commands below show the files of a local x86-64 build. Replace the target in the file names with the target you built or downloaded:
+A GitHub Release of Azure Double also holds a container image for each Linux architecture, which [Run a release image](container-image.md#run-a-release-image) describes. Its `SHA256SUMS` lists the images and the files of both Linux targets. When you downloaded only the Linux files for your machine from a release, check them with `grep -- "-$(uname -m)-unknown-linux-musl" SHA256SUMS | sha256sum -c` in place of the first command below, and confirm that both Linux files print `OK` before you run the installer. It checks only the lines of those files, so it doesn't fail on the files you didn't download, and it also works with BusyBox's `sha256sum` in Alpine. The commands below show the files of a local x86-64 build. Replace the target in the file names with the target you built or downloaded:
 
 ```console
 $ sha256sum --check SHA256SUMS
@@ -58,19 +58,9 @@ tar -xzf azure-double-0.1.0-x86_64-unknown-linux-gnu.tar.gz -C /usr/local --stri
 
 [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check) checks the files and runs the installer in a clean Azure Linux 4 container, as root and as another account, and checks where it installs and what it prints. For a release, it also installs and starts `azure-double` in the other distributions above. It runs the Linux build that matches the machine running Podman, and checks the files of the other build without running them, so a release runs it on an x86-64 machine and on an arm64 machine.
 
-## Run the CLI on macOS
+## Run Azure Double on macOS
 
-On a Mac with Apple silicon, download the macOS archive and `SHA256SUMS` from the GitHub Release with `gh release download` or `curl`. The executable isn't signed with an Apple Developer ID. Check the archive, unpack it, and run `azure-double` from the directory it creates. Replace `0.1.0` in the commands below with the version you downloaded:
-
-```console
-$ shasum -a 256 --check --ignore-missing SHA256SUMS
-azure-double-0.1.0-aarch64-apple-darwin.tar.gz: OK
-$ tar -xzf azure-double-0.1.0-aarch64-apple-darwin.tar.gz
-$ ./azure-double-0.1.0-aarch64-apple-darwin/bin/azure-double --version
-azure-double 0.1.0
-```
-
-To run it by name, copy `bin/azure-double` into a directory on your `PATH`. [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check) checks the files in the macOS archive but doesn't run its executable.
+A release has no macOS executable. On a Mac, run the release's container image with Podman or Docker, which run Linux containers in a virtual machine. A Mac with Apple silicon uses the arm64 image. [Run a release image](container-image.md#run-a-release-image) describes how to check, load, and run it.
 
 ## Build the CLI
 
