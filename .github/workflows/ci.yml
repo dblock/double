@@ -278,10 +278,56 @@ jobs:
         with:
           distribution: Debian-13
 
-      # The runner image includes rustup, which installs the toolchain in rust-toolchain.toml.
-      # Clippy also checks the code that only Windows builds. The tests run with the network on.
+      # Windows Firewall blocks every outbound connection except those of the runner and the
+      # agents that keep the hosted machine in touch with GitHub and Azure, and the DNS Client
+      # service's lookups for them. It doesn't filter loopback. The probe fails the job unless a
+      # documentation address and a real GitHub address are refused and a loopback connection
+      # works, as the cargo xtask ci job checks.
+      - name: Block outbound traffic
+        shell: pwsh
+        run: |
+          $github = ([Net.Dns]::GetHostAddresses("github.com") | Where-Object AddressFamily -eq InterNetwork)[0]
+          $agents = "Runner.Listener", "Runner.Worker", "hosted-compute-agent", "provjobd*", "WaAppAgent", "WindowsAzureGuestAgent"
+          foreach ($path in (Get-Process -Name $agents -ErrorAction SilentlyContinue).Path | Sort-Object -Unique) {
+            try {
+              New-NetFirewallRule -DisplayName "Allow $path" -Direction Outbound -Action Allow -Program $path -ErrorAction Stop | Out-Null
+              "Allowed $path"
+            } catch { "Can't allow ${path}: $_" }
+          }
+          New-NetFirewallRule -DisplayName "Allow DNS lookups" -Direction Outbound -Action Allow -Protocol UDP -RemotePort 53 -Service Dnscache | Out-Null
+          Set-NetFirewallProfile -All -Enabled True -DefaultOutboundAction Block
+          function Connect-Probe($address, $port) {
+            $client = [Net.Sockets.TcpClient]::new()
+            try { $client.Connect($address, $port); "Connected" }
+            catch [Net.Sockets.SocketException] { $_.Exception.SocketErrorCode.ToString() }
+            finally { $client.Dispose() }
+          }
+          $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          $probes = [ordered]@{
+            "192.0.2.1:80" = Connect-Probe "192.0.2.1" 80
+            "github.com ($github):443" = Connect-Probe $github 443
+            "loopback:$($listener.LocalEndpoint.Port)" = Connect-Probe ([Net.IPAddress]::Loopback) $listener.LocalEndpoint.Port
+          }
+          $listener.Stop()
+          $probes.GetEnumerator() | ForEach-Object { "$($_.Key): $($_.Value)" }
+          if (@($probes.Values)[0] -ne "AccessDenied" -or @($probes.Values)[1] -ne "AccessDenied" -or @($probes.Values)[2] -ne "Connected") {
+            throw "Isolation check failed: outbound connections must be refused and loopback must connect."
+          }
+          "Isolation check passed."
+
+      # The runner image includes rustup, which installed the toolchain in rust-toolchain.toml
+      # in an earlier step. Clippy also checks the code that only Windows builds.
       - name: Build the workspace, run the tests, and run Clippy
+        env:
+          CARGO_NET_OFFLINE: true
         run: cargo xtask ci --steps build,test,clippy
+
+      # The post steps of the actions above run after this one.
+      - name: Allow outbound traffic again
+        if: always()
+        shell: pwsh
+        run: Set-NetFirewallProfile -All -DefaultOutboundAction Allow
 
   portal-browser-tests:
     name: Check the built portal pages
