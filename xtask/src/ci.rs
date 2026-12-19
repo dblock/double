@@ -112,7 +112,8 @@ pub(crate) const STEPS_VARIABLE: &str = "DOUBLE_TEST_CI_STEPS";
 pub(crate) const STEPS_ARGUMENT: &str = "--steps";
 
 /// Runs every check, or with `--steps` the named checks, and prints each step's name and result.
-/// Only the isolated run passes `--steps`; `DOUBLE_TEST_CI_STEPS` doesn't change a plain run.
+/// The isolated run and the CI workflow's `windows` job pass `--steps`; `DOUBLE_TEST_CI_STEPS`
+/// doesn't change a plain run.
 ///
 /// # Errors
 ///

@@ -19,7 +19,6 @@ struct Scratch {
 const MINUTE: &str = "FACTORY_RUNNER_MINUTE";
 
 /// The seconds a minute lasts in the tests of the time limit.
-#[cfg(unix)]
 const SHORT_MINUTE: &str = "10";
 
 impl Drop for Scratch {
@@ -99,11 +98,10 @@ impl Scratch {
     /// The short minute for a scratch folder that holds the file `minute`, which a test of the
     /// time limit writes, and no setting for any other.
     fn minute(&self) -> Option<(&'static str, &'static str)> {
-        #[cfg(unix)]
-        if self.root.join("minute").exists() {
-            return Some((MINUTE, SHORT_MINUTE));
-        }
-        None
+        self.root
+            .join("minute")
+            .exists()
+            .then_some((MINUTE, SHORT_MINUTE))
     }
 
     /// Runs a record command against `run` and returns its standard output.

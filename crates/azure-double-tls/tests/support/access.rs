@@ -136,6 +136,28 @@ mod platform {
         );
     }
 
+    /// The security identifier that an SDDL account alias, such as `LA` for the machine's own
+    /// Administrator account, stands for. PowerShell's `SecurityIdentifier` reads the alias with
+    /// the system's SDDL parser.
+    fn alias_sid(alias: &str) -> String {
+        let output = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!(
+                "[Security.Principal.SecurityIdentifier]::new('{alias}').Value"
+            ))
+            .output()
+            .expect("PowerShell runs");
+        assert!(
+            output.status.success(),
+            "PowerShell can't read the SDDL alias {alias}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("PowerShell prints UTF-8")
+            .trim()
+            .to_owned()
+    }
+
     /// The current user's security identifier, from `whoami`.
     fn user() -> String {
         let output = Command::new("whoami")
@@ -221,12 +243,15 @@ mod platform {
             let fields: Vec<&str> = entry.trim_end_matches(')').split(';').collect();
             assert_eq!(fields[0], "A", "{}: {sddl}", path.display());
             assert_eq!(fields[2], "FA", "{}: {sddl}", path.display());
+            // SDDL writes well-known accounts as two-letter aliases, such as `LA` for the
+            // machine's own Administrator account, which a CI runner may run as.
             let trustee = match fields[5] {
-                "SY" => SYSTEM,
-                "BA" => ADMINISTRATORS,
-                other => other,
+                "SY" => SYSTEM.to_owned(),
+                "BA" => ADMINISTRATORS.to_owned(),
+                sid if sid.starts_with("S-") => sid.to_owned(),
+                alias => alias_sid(alias),
             };
-            trustees.push(trustee.to_owned());
+            trustees.push(trustee);
         }
         trustees.sort();
         let mut expected = vec![user, SYSTEM.to_owned(), ADMINISTRATORS.to_owned()];
