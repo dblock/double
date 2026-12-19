@@ -150,7 +150,7 @@ cargo xtask package
 cargo xtask artifact-check
 ```
 
-The check prints `ok` for each of its 12 checks and exits with status 0. [Development tasks](docs/xtask.md#cargo-xtask-artifact-check) lists the checks and shows the output, and the [CLI guide](docs/cli.md#install-the-cli) describes the release files and how users install them. The [artifact tests](xtask/tests/artifact.rs) build only with the `engine` feature of `xtask`. They run the check with Podman, and fail when Podman isn't on the `PATH`:
+The check prints `ok` for each of its 12 checks and exits with status 0. [Development tasks](docs/xtask.md#cargo-xtask-artifact-check) lists the checks and shows the output, and the [CLI guide](docs/cli.md#install-the-cli) describes the release files and how users install them. The [artifact tests](xtask/tests/artifact.rs) build only with the `engine` feature of `xtask`. They run the check with Podman, and fail when Podman isn't on the `PATH`. One of them also needs Info-ZIP `zip`, as [Development tasks](docs/xtask.md#cargo-xtask-artifact-check) describes:
 
 ```shell
 cargo test --locked -p xtask --features engine --test artifact
@@ -219,7 +219,7 @@ The workflow can only read the repository contents. Each action it uses is pinne
 
 ## Releases
 
-Maintainers use the [release workflow](docs/releases.md) to validate the source, update the version, generate release notes from merged pull requests, build the Linux and macOS release files, and create a Git tag and a GitHub Release with the files attached.
+Maintainers use the [release workflow](docs/releases.md) to validate the source, update the version, generate release notes from merged pull requests, build the Linux, macOS, and Windows release files, and create a Git tag and a GitHub Release with the files attached.
 
 ## Submitting a pull request
 
