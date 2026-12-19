@@ -2,7 +2,7 @@
 
 Maintainers release Azure Double through the [Release workflow](../.github/workflows/release.yml). The workflow builds and checks the release files. It uses [rust-crate-release](https://github.com/dblock/rust-crate-release) to validate the source, prepare the version and generated notes, push the release source and tag, create a GitHub Release with the checked files attached, and prepare the next development version.
 
-This is a **GitHub-only release**. It does not publish to crates.io, and the workspace's `publish = false` policy stays in place. GitHub provides source archives for the release tag. The release attaches the files that [cargo xtask package](xtask.md#cargo-xtask-package) builds, as [Release files](#release-files) describes: the Linux x86-64 installer and archive, the macOS arm64 archive, `SHA256SUMS`, and the release tool's list of the files.
+This is a **GitHub-only release**. It does not publish to crates.io, and the workspace's `publish = false` policy stays in place. GitHub provides source archives for the release tag. The release attaches the files that [cargo xtask package](xtask.md#cargo-xtask-package) builds, as [Release files](#release-files) describes: the Linux x86-64 installer and archive, the macOS arm64 archive, the Windows x86-64 `zip` archive, `SHA256SUMS`, and the release tool's list of the files.
 
 ## Set up release access
 
@@ -33,7 +33,7 @@ No crates.io account, registry token, or trusted publisher is needed. The workfl
    gh run download <run-id> --repo Azure/double --name rcr-release-<run-id>-<attempt> --dir dry-run
    ```
 
-   Check that `createdAt` matches the dispatch you just made. The second command lists the run's artifacts. Use the attempt whose result you checked in `gh run view`. The attempt is 1 unless the run was rerun, and an attempt that failed before its `release` job uploaded files has no `rcr-release` artifact. The artifact also holds the [release files](#release-files) that the real release attaches. Check that `SHA256SUMS` lists the installer and both archives with the version you set in step 2, and that the run's `Build and check the release files` job passed:
+   Check that `createdAt` matches the dispatch you just made. The second command lists the run's artifacts. Use the attempt whose result you checked in `gh run view`. The attempt is 1 unless the run was rerun, and an attempt that failed before its `release` job uploaded files has no `rcr-release` artifact. The artifact also holds the [release files](#release-files) that the real release attaches. Check that `SHA256SUMS` lists the installer and the three archives with the version you set in step 2, and that the run's `Build and check the release files` job passed:
 
    ```shell
    gh run view <run-id> --repo Azure/double
@@ -88,14 +88,21 @@ sequenceDiagram
     actor Maintainer
     participant Actions as Release workflow
     participant Mac as macOS job
+    participant Windows as Windows job
     participant Files as Release-files job
     participant Tool as rust-crate-release
     participant GitHub
     Maintainer->>Actions: Dispatch on default branch
-    Actions->>Mac: Build the macOS archive
-    Mac->>GitHub: Upload binary-aarch64-apple-darwin
+    par The archive jobs can run in parallel
+        Actions->>Mac: Build the macOS archive
+        Mac->>GitHub: Upload binary-aarch64-apple-darwin
+    and
+        Actions->>Windows: Build the Windows archive
+        Windows->>GitHub: Upload binary-x86_64-pc-windows-msvc
+    end
     Actions->>Files: Build and check the release files
     Files->>GitHub: Download binary-aarch64-apple-darwin
+    Files->>GitHub: Download binary-x86_64-pc-windows-msvc
     Files->>Files: Build the Linux files, run artifact-check
     Files->>GitHub: Upload release-files
     Actions->>Tool: Prepare version
@@ -120,17 +127,18 @@ sequenceDiagram
 
 ## Release files
 
-The release workflow runs three jobs in order. Each job starts only when the one before it passes, so the release attaches only files that passed every check:
+The release workflow runs four jobs. The two archive jobs can run in parallel, and each later job starts only when the jobs before it pass, so the release attaches only files that passed every check:
 
 1. `Build the macOS archive` runs on a `macos-26` runner, which has Apple silicon. It checks out the dispatched commit and runs `cargo xtask package --target aarch64-apple-darwin`. It unpacks the archive and checks that its `azure-double --version` prints the manifest's version. The runner image includes rustup, which installs the toolchain in [rust-toolchain.toml](../rust-toolchain.toml). The job uploads the archive as a workflow artifact named `binary-aarch64-apple-darwin`.
-2. `Build and check the release files` runs on an `ubuntu-24.04` runner. In the pinned Azure Linux 4 image, it runs [xtask/ci/prepare.sh](../xtask/ci/prepare.sh) and `cargo xtask package --include <macOS archive directory> --built-from <dispatched commit>`, which builds the Linux installer and archive, checks the macOS archive, and writes `SHA256SUMS` for the three files. On the runner, it runs [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check), which installs and runs the Linux files with Podman. A separate step runs `azure-double --version` from the unpacked Linux archive in the pinned image and compares it with the manifest's version. The job uploads the four files as a workflow artifact named `release-files`.
-3. `release` runs rust-crate-release in the Azure Linux 4 container. After it prepares the release source, it runs the `package-command` from the [release configuration](../rcr.toml). The command downloads `release-files` through the [GitHub REST API for artifacts](https://docs.github.com/en/rest/actions/artifacts), with the token that the release tool passes to it, into an empty `target/release-assets`. It builds nothing. The `assets` setting selects every file in that directory, and the release tool adds `azure-double-<version>.assets.json`, which lists their sizes and SHA-256 checksums. Its `artifact-check-command` checks that the files the release tool retained match `SHA256SUMS`, and that `SHA256SUMS` lists exactly the installer and the two archives of the release version.
+2. `Build the Windows archive` runs on a `windows-2025` runner, which is x86-64. It checks out the dispatched commit and runs `cargo xtask package --target x86_64-pc-windows-msvc`. It checks the archive against its `SHA256SUMS`, unpacks it, and checks that its `azure-double.exe --version` prints the manifest's version, with the commands that the [Windows install section](install-cli.md#run-the-cli-on-windows) shows. The runner image includes rustup and the Microsoft C++ build tools. The job uploads the archive as a workflow artifact named `binary-x86_64-pc-windows-msvc`.
+3. `Build and check the release files` runs on an `ubuntu-24.04` runner after both archive jobs pass. In the pinned Azure Linux 4 image, it runs [xtask/ci/prepare.sh](../xtask/ci/prepare.sh) and `cargo xtask package --include <archive directory> --built-from <dispatched commit>`, which builds the Linux installer and archive, checks the macOS and Windows archives, and writes `SHA256SUMS` for the four files. On the runner, it runs [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check), which installs and runs the Linux files with Podman. A separate step runs `azure-double --version` from the unpacked Linux archive in the pinned image and compares it with the manifest's version. The job uploads the five files as a workflow artifact named `release-files`.
+4. `release` runs rust-crate-release in the Azure Linux 4 container. After it prepares the release source, it runs the `package-command` from the [release configuration](../rcr.toml). The command downloads `release-files` through the [GitHub REST API for artifacts](https://docs.github.com/en/rest/actions/artifacts), with the token that the release tool passes to it, into an empty `target/release-assets`. It builds nothing. The `assets` setting selects every file in that directory, and the release tool adds `azure-double-<version>.assets.json`, which lists their sizes and SHA-256 checksums. Its `artifact-check-command` checks that the files the release tool retained match `SHA256SUMS`, and that `SHA256SUMS` lists exactly the installer and the three archives of the release version.
 
 The files come from the dispatched commit, and the release tool releases the manifest's version from the same commit, because the workflow passes it no version. When preparation changes a version line, the release job's check stops the release, since the file names carry the old version.
 
 If you rerun only `release`, it downloads the existing `release-files` artifact from that run. Rerunning the build jobs replaces their earlier uploads. A new dispatch builds and checks new files.
 
-The macOS and release-files jobs run on dry runs too, so a dry run's `rcr-release` artifact holds the installer, both archives, and `SHA256SUMS`, the same four files as the run's `release-files` artifact. The `rcr-release` artifact also holds the release tool's inventory and recovery files.
+The archive and release-files jobs run on dry runs too, so a dry run's `rcr-release` artifact holds the installer, the three archives, and `SHA256SUMS`, the same five files as the run's `release-files` artifact. The `rcr-release` artifact also holds the release tool's inventory and recovery files.
 
 ## Recover a failed run
 

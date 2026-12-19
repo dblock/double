@@ -107,7 +107,7 @@ The [portal](../portal) folder sits outside the Cargo workspace. Its `build.mjs`
 
 The workspace pins its toolchain in [rust-toolchain.toml](../rust-toolchain.toml) and its formatting in [rustfmt.toml](../rustfmt.toml).
 
-The [release workflow](releases.md) uses rust-crate-release for version, generated release notes, tag, and GitHub Release changes. Its configuration invokes the existing `cargo xtask ci` checks; the release tool is not a dependency of the shipped executable. Two jobs before it build the macOS and Linux release files with `cargo xtask package` and check them with `cargo xtask artifact-check`, and the release tool attaches those files, as [Release files](releases.md#release-files) describes.
+The [release workflow](releases.md) uses rust-crate-release for version, generated release notes, tag, and GitHub Release changes. Its configuration invokes the existing `cargo xtask ci` checks; the release tool is not a dependency of the shipped executable. Three jobs before it build the macOS, Windows, and Linux release files with `cargo xtask package`. The macOS and Windows jobs run their archived executables. The Linux job runs `cargo xtask artifact-check` on the combined release files. The release tool attaches the checked files, as [Release files](releases.md#release-files) describes.
 
 ## Service clock
 
@@ -274,7 +274,7 @@ The planned implementation uses this stack:
 
 - [Rust](https://www.rust-lang.org/) is the implementation language.
 - [Podman](https://podman.io/) is the container runtime. Azure Double uses it for its own development and testing and wherever it starts a container for a person.
-- [Azure Linux](https://learn.microsoft.com/en-us/azure/azure-linux/) 4 is the target platform for building and testing Azure Double, and the only one where its tests run with no network. Windows on x86-64 is also a supported platform: CI builds, lints, and tests the workspace natively on Windows, with network access. Other Azure Linux major versions and operating systems aren't targeted for support.
+- [Azure Linux](https://learn.microsoft.com/en-us/azure/azure-linux/) 4 is the target platform for building and testing Azure Double, and the only one where its tests run with no network. Windows on x86-64 is also a supported platform: CI builds, lints, and tests the workspace natively on Windows, with network access, and each release ships a Windows archive. Other Azure Linux major versions and operating systems aren't targeted for support.
 - A [dev container](../CONTRIBUTING.md#use-the-dev-container) based on Azure Linux 4, run as the `dev` account, is the development environment for building and checking Azure Double. It's also the planned environment for running the complete local end-to-end experience.
 - [OpenTelemetry](https://opentelemetry.io/) is the planned instrumentation. The [design principles](design/principles.md#p2-no-telemetry-leaves-the-machine) require Azure Double's logs, traces, and metrics to stay on the machine.
 - The standalone `azure-double-state` crate keeps state in process memory, as an immutable map behind an atomic pointer from [arc-swap](https://docs.rs/arc-swap). The example provider, the shared Microsoft Entra tenant store in `azure-double-directory`, and the fault rules keep their data in it. The [state-store design](design/state-store.md) records the SQLite comparison and the decision.
