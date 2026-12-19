@@ -1,8 +1,9 @@
 //! Builds a release with `cargo xtask package` and checks it with `cargo xtask artifact-check`,
 //! as a maintainer runs them.
 //!
-//! The tests need an x86-64 Linux host with `tar` and `sha256sum`. The tests that run
-//! `artifact-check` also need Podman on `PATH`, and fail without it.
+//! The tests need an x86-64 Linux host with `tar` and `sha256sum`, and Info-ZIP `zip` for the
+//! Windows archive that `included_archives_and_another_version_with_podman` writes. The tests
+//! that run `artifact-check` also need Podman on `PATH`, and fail without it.
 //! `included_archives_and_another_version_with_podman` also needs a working tree that matches
 //! `HEAD`, because `--built-from` refuses local changes.
 
@@ -16,6 +17,8 @@ const XTASK: &str = env!("CARGO_BIN_EXE_xtask");
 const TARGET: &str = "x86_64-unknown-linux-gnu";
 /// The release target whose archive the tests build with `tar`, as if another machine built it.
 const FOREIGN: &str = "aarch64-apple-darwin";
+/// The release target whose archive the tests build with `zip`, as if another machine built it.
+const WINDOWS: &str = "x86_64-pc-windows-msvc";
 const LABEL: &str = "org.azure.double.run";
 const CHECKS: [&str; 12] = [
     "environment",
@@ -408,6 +411,54 @@ fn foreign_archive(release: &Release, scratch: &Scratch, dir: &Path) -> String {
     name
 }
 
+/// Writes the archive that `cargo xtask package --target x86_64-pc-windows-msvc` would write, with
+/// Info-ZIP `zip` rather than the task's own writer: the Linux archive's files, with a stand-in
+/// x86-64 PE header as `bin/azure-double.exe`.
+fn windows_archive(release: &Release, scratch: &Scratch, dir: &Path) -> String {
+    let unpack = scratch.path("unpack-windows");
+    fs::create_dir(&unpack).expect("the unpack directory is created");
+    let archive = utf8(&release.dir.join(release.archive())).to_owned();
+    succeeded(&run("tar", &["-xzf", &archive], &unpack), "tar -xzf");
+    let stem = format!("azure-double-{}-{WINDOWS}", release.version);
+    fs::rename(unpack.join(release.stem()), unpack.join(&stem)).expect("the folder is renamed");
+    fs::remove_file(unpack.join(&stem).join("bin/azure-double")).expect("the ELF is removed");
+    let mut executable = vec![0_u8; 0x90];
+    executable[..2].copy_from_slice(b"MZ");
+    executable[0x3c..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
+    executable[0x80..0x84].copy_from_slice(b"PE\0\0");
+    executable[0x84..0x86].copy_from_slice(&0x8664_u16.to_le_bytes());
+    fs::write(unpack.join(&stem).join("bin/azure-double.exe"), executable)
+        .expect("the executable is written");
+    let doc = format!("{stem}/share/doc/azure-double");
+    let paths = [
+        format!("{stem}/"),
+        format!("{stem}/bin/"),
+        format!("{stem}/share/"),
+        format!("{stem}/share/doc/"),
+        format!("{doc}/"),
+        format!("{stem}/bin/azure-double.exe"),
+        format!("{doc}/LICENSE"),
+        format!("{doc}/THIRD-PARTY-NOTICES.txt"),
+    ];
+    let name = format!("{stem}.zip");
+    // Without -r, zip adds each listed directory as one entry. -X leaves out the extra fields
+    // that hold Unix owners and times.
+    let mut args = vec!["-X".to_owned(), "-q".to_owned()];
+    args.push(utf8(&dir.join(&name)).to_owned());
+    args.extend(paths);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // Info-ZIP reads default options from ZIP and ZIPOPT, so the fixture clears them.
+    let output = Command::new("zip")
+        .args(&args)
+        .current_dir(&unpack)
+        .env_remove("ZIP")
+        .env_remove("ZIPOPT")
+        .output()
+        .unwrap_or_else(|error| panic!("could not start zip; put it on PATH: {error}"));
+    succeeded(&output, "zip");
+    name
+}
+
 /// Writes a stand-in for Cargo that reports the version after `version` as the manifest's, as
 /// after a release, and runs the Cargo that runs the test for everything else. Returns its path
 /// and the next version.
@@ -447,6 +498,7 @@ fn included_archives_and_another_version_with_podman() {
     let foreign = scratch.path("foreign");
     fs::create_dir(&foreign).expect("the foreign directory is created");
     let name = foreign_archive(&release, &scratch, &foreign);
+    let zip = windows_archive(&release, &scratch, &foreign);
     let head = succeeded(
         &run("git", &["rev-parse", "HEAD"], &workspace()),
         "git rev-parse",
@@ -469,21 +521,24 @@ fn included_archives_and_another_version_with_podman() {
             release.installer(),
             release.archive(),
             name.clone(),
+            zip.clone(),
             "SHA256SUMS".to_owned()
         ])
     );
-    assert!(
-        fs::read(out.join(&name)).expect("the included archive")
-            == fs::read(foreign.join(&name)).expect("the foreign archive"),
-        "package changed the included archive"
-    );
+    for included in [&name, &zip] {
+        assert!(
+            fs::read(out.join(included)).expect("the included archive")
+                == fs::read(foreign.join(included)).expect("the foreign archive"),
+            "package changed {included}"
+        );
+    }
     assert_eq!(
         succeeded(
             &run("sha256sum", &["--check", "--strict", "SHA256SUMS"], &out),
             "sha256sum --check"
         ),
         format!(
-            "{}: OK\n{}: OK\n{name}: OK\n",
+            "{}: OK\n{}: OK\n{name}: OK\n{zip}: OK\n",
             release.installer(),
             release.archive()
         )
@@ -518,7 +573,7 @@ fn included_archives_and_another_version_with_podman() {
         Some(&cargo),
     );
     let stdout = assert_checks_passed(&result, &scratch);
-    for file in [release.installer(), release.archive(), name] {
+    for file in [release.installer(), release.archive(), name, zip] {
         assert!(
             stdout
                 .lines()

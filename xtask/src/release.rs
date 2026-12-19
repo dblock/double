@@ -15,7 +15,7 @@ pub const TARGETS: [&str; 3] = [
 
 /// The targets whose archives `cargo xtask package --include` adds to the Linux build. The
 /// release workflow builds each on a runner of its target.
-pub const INCLUDED: [&str; 1] = ["aarch64-apple-darwin"];
+pub const INCLUDED: [&str; 2] = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"];
 
 /// Whether `text` is a release version: three numbers separated by dots, such as `1.2.3`, each
 /// without a leading zero unless it is `0`.
