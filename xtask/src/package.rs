@@ -17,6 +17,11 @@
 
 mod archive;
 mod built_from;
+mod image;
+
+#[cfg(test)]
+pub(crate) use image::test_image;
+pub use image::{USER as IMAGE_USER, check_image, image_arch, image_name, image_tag};
 
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
@@ -567,11 +572,12 @@ fn others_in(dir: &Path, names: &[String]) -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// Reads the files of each release target after the first from `dir`: its archive, and the
-/// installer of a Linux one. Checks that each archive is this version's archive for its target and
-/// ships this build's `license` and `notices`, and that each installer is the one this task
-/// writes for the files of its archive. Any other `.tar.gz` or `-install.sh` file in `dir` fails,
-/// so a file of another version can't go unnoticed.
+/// Reads the files of each release target after the first from `dir`: its archive, the installer
+/// of a Linux one, and the container image of a static one when `dir` holds it. Checks that each
+/// archive is this version's archive for its target and ships this build's `license` and
+/// `notices`, that each installer is the one this task writes for the files of its archive, and
+/// that each image is the image around the archive's executable. Any other `.tar.gz` or
+/// `-install.sh` file in `dir` fails, so a file of another version can't go unnoticed.
 fn included(
     dir: &Path,
     version: &str,
@@ -584,6 +590,12 @@ fn included(
         .filter(|target| has_installer(target))
         .map(|target| installer_name(version, target))
         .chain(others.iter().map(|target| archive_name(version, target)))
+        .chain(
+            others
+                .iter()
+                .filter(|target| is_static(target))
+                .map(|target| image_name(version, target)),
+        )
         .collect();
     let listing =
         fs::read_dir(dir).map_err(|error| format!("could not read {}: {error}", dir.display()))?;
@@ -613,6 +625,30 @@ fn included(
             )
             .into());
         }
+        let image = image_name(version, target);
+        // Only a missing entry means no image. A link, a directory, or another kind of file at
+        // the image's path is an error, so `--include` never skips an image it was given.
+        let present = match fs::symlink_metadata(dir.join(&image)) {
+            Ok(metadata) if metadata.is_file() => true,
+            Ok(_) => {
+                return Err(
+                    format!("{} is not a regular file.", dir.join(&image).display()).into(),
+                );
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => {
+                return Err(
+                    format!("could not read {}: {error}", dir.join(&image).display()).into(),
+                );
+            }
+        };
+        let image_bytes = if is_static(target) && present {
+            let image_bytes = read(&image)?;
+            check_image(&image, &image_bytes, version, target, &contents.executable)?;
+            Some(image_bytes)
+        } else {
+            None
+        };
         if has_installer(target) {
             let installer = installer_name(version, target);
             let installer_bytes = read(&installer)?;
@@ -620,6 +656,9 @@ fn included(
             files.push((installer, installer_bytes));
         }
         files.push((name, bytes));
+        if let Some(image_bytes) = image_bytes {
+            files.push((image, image_bytes));
+        }
     }
     Ok(files)
 }
@@ -1906,6 +1945,67 @@ mod tests {
             fs::remove_file(scratch.0.join(&old)).expect("the old file is removed");
         }
         included(&scratch.0, "1.2.3", b"l", b"n").expect("the files");
+    }
+
+    #[test]
+    fn included_reads_the_image_of_the_arm64_build_when_the_directory_holds_it() {
+        let scratch = Scratch::new("included-image");
+        let arm64 = write_target(&scratch.0, "1.2.3", release::STATIC_ARM64_TARGET, b"n");
+        let mac = write_target(&scratch.0, "1.2.3", release::MACOS_TARGET, b"n");
+        let target = release::STATIC_ARM64_TARGET;
+        let name = image_name("1.2.3", target);
+        let (bytes, _) = test_image("1.2.3", target, &test_executable(target));
+        fs::write(scratch.0.join(&name), &bytes).expect("the image is written");
+        assert_eq!(
+            included(&scratch.0, "1.2.3", b"l", b"n").expect("the files"),
+            [arm64, vec![(name.clone(), bytes)], mac].concat()
+        );
+
+        // An image around another executable, such as the x86-64 one, is refused.
+        let (other, _) = test_image("1.2.3", target, &test_executable(release::STATIC_TARGET));
+        fs::write(scratch.0.join(&name), other).expect("the image is written");
+        let error = included(&scratch.0, "1.2.3", b"l", b"n")
+            .expect_err("the image is refused")
+            .to_string();
+        assert!(
+            error.starts_with(&format!(
+                "{name} is not the image of azure-double 1.2.3 for {target}: its last layer holds"
+            )),
+            "{error}"
+        );
+
+        // A directory or a dangling link where the image belongs is an error, not a missing image.
+        fs::remove_file(scratch.0.join(&name)).expect("the image is removed");
+        let not_regular = format!("{} is not a regular file.", scratch.0.join(&name).display());
+        fs::create_dir(scratch.0.join(&name)).expect("a directory takes its place");
+        assert_eq!(
+            included(&scratch.0, "1.2.3", b"l", b"n")
+                .expect_err("the directory is refused")
+                .to_string(),
+            not_regular
+        );
+        fs::remove_dir(scratch.0.join(&name)).expect("the directory is removed");
+        std::os::unix::fs::symlink(scratch.0.join("missing"), scratch.0.join(&name))
+            .expect("a dangling link takes its place");
+        assert_eq!(
+            included(&scratch.0, "1.2.3", b"l", b"n")
+                .expect_err("the link is refused")
+                .to_string(),
+            not_regular
+        );
+        fs::remove_file(scratch.0.join(&name)).expect("the link is removed");
+
+        // An image of another version is a file the task doesn't know.
+        let old = name.replace("1.2.3", "1.2.2");
+        fs::write(scratch.0.join(&old), "old").expect("the old image is written");
+        assert!(
+            included(&scratch.0, "1.2.3", b"l", b"n")
+                .expect_err("the old image is refused")
+                .to_string()
+                .contains(&format!(
+                    "holds {old}, which is not a file of azure-double 1.2.3"
+                ))
+        );
     }
 
     #[test]

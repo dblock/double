@@ -24,9 +24,11 @@ use crate::package::{self, PACKAGE, SUMS};
 use crate::release;
 use crate::workspace_root;
 
+mod image;
+
 const USAGE: &str = "Usage: cargo xtask artifact-check [--dir <directory>] [--version <version>]";
 /// The container engine the check runs.
-const ENGINE: &str = "podman";
+pub(crate) const ENGINE: &str = "podman";
 /// Azure Linux 4 core, tag `4-2026120601`, pinned by digest so every run starts from the same
 /// files. `.github/workflows/ci.yml` pins the same image.
 const IMAGE: &str = "mcr.microsoft.com/azurelinux/core@sha256:a240a9f782f535099cbf4d60d0e5876914c225d17d5953928cd0b32e826644d5";
@@ -87,6 +89,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error
             .join(&id)
             .join("manifest.json"),
         containers: Vec::new(),
+        images: Vec::new(),
     };
     let mut stdout = io::stdout().lock();
     writeln!(stdout, "run {id}")?;
@@ -153,7 +156,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Arguments, String> 
 
 /// The architecture of the container engine's machine, as Rust's target names spell it, from
 /// `podman info`. The checks run the Linux build for that architecture.
-fn engine_arch(engine: &str) -> Result<&'static str, String> {
+pub(crate) fn engine_arch(engine: &str) -> Result<&'static str, String> {
     let output = Command::new(engine)
         .args(["info", "--format", "{{.Host.Arch}}"])
         .stdin(Stdio::null())
@@ -197,6 +200,11 @@ fn read_sums(dir: &Path, version: &str) -> Result<(String, Listed), Box<dyn Erro
                 .iter()
                 .map(|target| package::archive_name(version, target)),
         )
+        .chain(
+            release::STATIC_TARGETS
+                .iter()
+                .map(|target| package::image_name(version, target)),
+        )
         .collect();
     let mut listed: Listed = Vec::new();
     for line in sums.lines() {
@@ -236,14 +244,18 @@ fn read_sums(dir: &Path, version: &str) -> Result<(String, Listed), Box<dyn Erro
 
 /// Reads the release of `version` from `dir` and checks it against `SHA256SUMS`, before any
 /// container starts. `SHA256SUMS` lists every file in `dir`: the installer and the archive of each
-/// Linux build, and any archive of `version` for another release target. The Linux builds are
+/// Linux build, any archive of `version` for another release target, and any image of a static
+/// build. The Linux builds are
 /// the static ones of [`release::STATIC_TARGETS`], or one local build, and one of them must be
 /// for `arch`, the architecture of the engine's machine, so the checks run it. Each listed file
 /// has its listed checksum, each archive holds the files of its target, with the same license and
-/// notices as the first, and each installer is the one for the files of its archive.
+/// notices as the first, each installer is the one for the files of its archive, and each image
+/// is the image around its build's executable.
 fn read_release(listing: Listing, version: String, arch: &str) -> Result<Release, Box<dyn Error>> {
     let (target, others) = linux_builds(&listing.listed, &version, arch)?;
     let mut files = Vec::new();
+    let mut images = Vec::new();
+    let mut image_files = Vec::new();
     let mut docs: Option<(String, Vec<u8>, Vec<u8>)> = None;
     let archive_targets = release::TARGETS
         .iter()
@@ -261,6 +273,27 @@ fn read_release(listing: Listing, version: String, arch: &str) -> Result<Release
             continue;
         };
         let contents = package::check_archive(&name, &bytes, &version, archive_target)?;
+        let image_name = package::image_name(&version, archive_target);
+        let image_file = if package::is_static(archive_target) {
+            listing.file(&image_name)
+        } else {
+            None
+        };
+        if let Some((image_bytes, image_hash)) = image_file {
+            let id = package::check_image(
+                &image_name,
+                &image_bytes,
+                &version,
+                archive_target,
+                &contents.executable,
+            )?;
+            images.push(image::Image {
+                target: archive_target,
+                name: image_name.clone(),
+                id,
+            });
+            image_files.push((image_name, image_bytes, image_hash));
+        }
         match &docs {
             None => {
                 docs = Some((
@@ -294,11 +327,25 @@ fn read_release(listing: Listing, version: String, arch: &str) -> Result<Release
         }
         files.push((name, bytes, hash));
     }
+    if let Some((name, _)) = listing.listed.iter().find(|(name, _)| {
+        name.ends_with(".tar.gz")
+            && release::STATIC_TARGETS
+                .iter()
+                .any(|target| package::image_name(&version, target) == *name)
+            && !image_files.iter().any(|(image, ..)| image == name)
+    }) {
+        return Err(format!(
+            "{SUMS} lists {name}, but not the static build whose executable it holds."
+        )
+        .into());
+    }
+    files.extend(image_files);
     Ok(Release {
         version,
         target,
         others,
         files,
+        images,
         sums: listing.sums,
     })
 }
@@ -417,6 +464,8 @@ struct Release {
     /// The other Linux targets, whose files the check reads without running them.
     others: Vec<&'static str>,
     files: Vec<(String, Vec<u8>, String)>,
+    /// The image files of the static builds, each checked against its build's executable.
+    images: Vec<image::Image>,
     sums: String,
 }
 
@@ -426,12 +475,14 @@ impl Release {
     }
 }
 
-/// The containers one check creates, recorded in its manifest before each is created.
+/// The containers one check creates, and the image it loads, recorded in its manifest before
+/// each is created.
 struct Run {
     engine: &'static str,
     id: String,
     manifest: PathBuf,
     containers: Vec<String>,
+    images: Vec<String>,
 }
 
 impl Run {
@@ -459,10 +510,24 @@ impl Run {
 
     fn record(&mut self, container: &str) -> Result<(), Box<dyn Error>> {
         self.containers.push(container.to_owned());
+        self.write_manifest()
+    }
+
+    fn record_image(&mut self, image: &str) -> Result<(), Box<dyn Error>> {
+        self.images.push(image.to_owned());
+        self.write_manifest()
+    }
+
+    fn write_manifest(&self) -> Result<(), Box<dyn Error>> {
         let resources: Vec<Value> = self
             .containers
             .iter()
             .map(|name| json!({ "kind": "container", "name": name }))
+            .chain(
+                self.images
+                    .iter()
+                    .map(|name| json!({ "kind": "image", "name": name })),
+            )
             .collect();
         let manifest = json!({ "run": self.id, "runtime": self.engine, "resources": resources });
         if let Some(dir) = self.manifest.parent() {
@@ -472,15 +537,29 @@ impl Run {
         Ok(())
     }
 
-    /// Removes exactly the recorded containers. The base image stays, since other runs share it.
+    /// Removes exactly the recorded containers, then the image the run loaded. The base images
+    /// stay, since other runs share them.
     fn cleanup(&self) -> Result<(), String> {
         let mut errors = Vec::new();
-        for name in &self.containers {
-            let remove = self.engine(&["rm", "--force", name])?;
+        let removals = self
+            .containers
+            .iter()
+            .map(|name| ("container", ["rm", "--force", name.as_str()]))
+            .chain(
+                self.images
+                    .iter()
+                    .map(|name| ("image", ["rmi", "--no-prune", name.as_str()])),
+            );
+        for (kind, args) in removals {
+            let remove = self.engine(&args)?;
             let stderr = String::from_utf8_lossy(&remove.stderr);
-            if !remove.status.success() && !stderr.to_lowercase().contains("no such") {
+            let gone = ["no such", "image not known"]
+                .iter()
+                .any(|missing| stderr.to_lowercase().contains(missing));
+            if !remove.status.success() && !gone {
                 errors.push(format!(
-                    "could not remove container {name}: {}",
+                    "could not remove {kind} {}: {}",
+                    args[2],
                     stderr.trim()
                 ));
             }
@@ -497,8 +576,26 @@ impl Run {
     }
 }
 
-/// Pulls `image` by digest when the engine doesn't have it. A run never removes an image, since
-/// other runs share it.
+/// Whether `engine` has an image named `name`. `podman image exists` exits with status 1 when it
+/// doesn't, and with another status when it can't tell, which is an error.
+pub(crate) fn image_exists(engine: &str, name: &str) -> Result<bool, String> {
+    let output = Command::new(engine)
+        .args(["image", "exists", name])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("could not start {engine}: {error}"))?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!(
+            "{engine} image exists {name} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// Pulls `image` by digest when the engine doesn't have it. A run never removes a base image,
+/// since other runs share it.
 fn pull(run: &Run, image: &str) -> Result<(), String> {
     if !run.engine(&["image", "inspect", image])?.status.success() {
         run.engine_ok(&["pull", image])?;
@@ -590,6 +687,15 @@ fn check(run: &mut Run, release: &Release) -> Result<(usize, usize), Box<dyn Err
         };
         report(&name, result)?;
     }
+    if let Some(native) = release
+        .images
+        .iter()
+        .find(|image| image.target == release.target)
+    {
+        for (name, result) in image::check(run, release, native)? {
+            report(name, result)?;
+        }
+    }
     Ok((failed, ran))
 }
 
@@ -608,6 +714,19 @@ fn distribution_name(image: &str) -> String {
         .rsplit_once('/')
         .map_or(reference, |(_, name)| name)
         .to_owned()
+}
+
+/// The local addresses, in the hexadecimal form of `/proc/net/tcp`, that listen on `port`.
+fn listening(sockets: &str, port: u16) -> Vec<String> {
+    sockets
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let (address, local) = fields.get(1)?.split_once(':')?;
+            (fields.get(3) == Some(&"0A") && u16::from_str_radix(local, 16).ok() == Some(port))
+                .then(|| address.to_owned())
+        })
+        .collect()
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -1029,16 +1148,7 @@ impl Target<'_> {
     fn loopback_only(&self, ports: &[u16]) -> Check {
         let sockets = self.login("cat /proc/net/tcp /proc/net/tcp6", &[])?;
         for port in ports {
-            let listening: Vec<String> = text(&sockets.stdout)
-                .lines()
-                .filter_map(|line| {
-                    let fields: Vec<&str> = line.split_whitespace().collect();
-                    let (address, local) = fields.get(1)?.split_once(':')?;
-                    (fields.get(3) == Some(&"0A")
-                        && u16::from_str_radix(local, 16).ok() == Some(*port))
-                    .then(|| address.to_owned())
-                })
-                .collect();
+            let listening = listening(&text(&sockets.stdout), *port);
             if listening.is_empty() || listening.iter().any(|address| address != "0100007F") {
                 return Err(format!(
                     "port {port} listens on {listening:?}, not 127.0.0.1 only"
@@ -1296,7 +1406,7 @@ impl Distribution<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::package::{test_archive, test_executable, test_installer};
+    use crate::package::{test_archive, test_executable, test_image, test_installer};
 
     const MUSL: &str = release::STATIC_TARGET;
     const ARM64: &str = release::STATIC_ARM64_TARGET;
@@ -1412,6 +1522,33 @@ mod tests {
     }
 
     #[test]
+    fn image_exists_tells_a_missing_image_from_an_engine_error() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = Scratch::new("image-exists");
+        for (status, expected) in [(0, Ok(true)), (1, Ok(false))] {
+            let engine = scratch.0.join(format!("engine-{status}"));
+            fs::write(&engine, format!("#!/bin/sh\nexit {status}\n")).expect("the stand-in");
+            fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).expect("it runs");
+            let engine = engine.to_str().expect("UTF-8");
+            assert_eq!(image_exists(engine, "localhost/x:1"), expected);
+        }
+        let engine = scratch.0.join("engine-125");
+        fs::write(
+            &engine,
+            "#!/bin/sh\necho 'storage is locked' >&2\nexit 125\n",
+        )
+        .expect("the stand-in");
+        fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).expect("it runs");
+        let engine = engine.to_str().expect("UTF-8");
+        assert_eq!(
+            image_exists(engine, "localhost/x:1"),
+            Err(format!(
+                "{engine} image exists localhost/x:1 failed: storage is locked"
+            ))
+        );
+    }
+
+    #[test]
     fn a_container_of_another_machine_fails_the_machine_check() {
         use std::os::unix::process::ExitStatusExt as _;
         let exited = |name: &str, status: i32| Output {
@@ -1507,6 +1644,69 @@ mod tests {
                 "{SUMS} lists Linux builds for {ARM64}, and none for x86_64, the architecture \
                  of the container engine's machine, so the checks can't run one."
             )
+        );
+    }
+
+    #[test]
+    fn reads_the_image_of_each_static_build_and_refuses_one_around_another_executable() {
+        let scratch = Scratch::new("images");
+        let mut sums = release::TARGETS
+            .iter()
+            .map(|target| scratch.build(target, b"n"))
+            .collect::<String>();
+        let mut ids = Vec::new();
+        for target in release::STATIC_TARGETS {
+            let (bytes, id) = test_image("1.2.3", target, &test_executable(target));
+            sums += &scratch.write(&package::image_name("1.2.3", target), &bytes);
+            ids.push((target, id));
+        }
+        scratch.sums(&sums);
+        let release = scratch.read("aarch64");
+        assert_eq!(
+            names(&release)[5..],
+            [
+                "azure-double-1.2.3-linux-arm64.tar.gz",
+                "azure-double-1.2.3-linux-amd64.tar.gz",
+            ]
+        );
+        let images: Vec<(&str, String)> = release
+            .images
+            .iter()
+            .map(|image| (image.target, image.id.clone()))
+            .collect();
+        assert_eq!(images, [ids[1].clone(), ids[0].clone()]);
+
+        // An arm64 image around the x86-64 executable is refused.
+        let arm64 = package::image_name("1.2.3", ARM64);
+        let (other, _) = test_image("1.2.3", ARM64, &test_executable(MUSL));
+        let line = scratch.write(&arm64, &other);
+        let sums = sums
+            .lines()
+            .map(|listed| {
+                if listed.ends_with(&arm64) {
+                    line.clone()
+                } else {
+                    format!("{listed}\n")
+                }
+            })
+            .collect::<String>();
+        scratch.sums(&sums);
+        assert!(
+            scratch.error().starts_with(&format!(
+                "{arm64} is not the image of azure-double 1.2.3 for {ARM64}: its last layer"
+            )),
+            "{}",
+            scratch.error()
+        );
+
+        // An image without its static build, beside a local build, is refused.
+        let local = Scratch::new("local-image");
+        let (bytes, _) = test_image("1.2.3", MUSL, &test_executable(MUSL));
+        let amd64 = package::image_name("1.2.3", MUSL);
+        local.sums(&(local.build(GNU, b"n") + &local.write(&amd64, &bytes)));
+        assert_eq!(
+            local.error(),
+            format!("{SUMS} lists {amd64}, but not the static build whose executable it holds.")
         );
     }
 

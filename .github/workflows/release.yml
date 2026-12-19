@@ -72,9 +72,15 @@ jobs:
               export PATH="$HOME/.cargo/bin:$PATH"
               cargo xtask package --target aarch64-unknown-linux-musl --out-dir /runner-temp/linux-arm64'
 
-      # The runner image includes Podman and rustup. artifact-check installs and runs the arm64
-      # files with no network, in the arm64 images of the pinned Azure Linux 4 image and of the
-      # images that xtask/ci/distribution-images pins.
+      # The runner image includes Podman and rustup. The image task builds the arm64 container
+      # image from container/Containerfile around the executable of the checked arm64 archive,
+      # with no network, and adds the saved image to SHA256SUMS.
+      - name: Build the Linux arm64 container image
+        run: cargo xtask image --dir "$RUNNER_TEMP/linux-arm64"
+
+      # artifact-check installs and runs the arm64 files with no network, in the arm64 images of
+      # the pinned Azure Linux 4 image and of the images that xtask/ci/distribution-images pins.
+      # It loads the arm64 container image and runs it read-only with no network.
       - name: Run cargo xtask artifact-check
         run: cargo xtask artifact-check --dir "$RUNNER_TEMP/linux-arm64"
 
@@ -114,7 +120,8 @@ jobs:
           name: linux-arm64-files
           path: ${{ runner.temp }}/linux-arm64
 
-      # The package step checks the arm64 archive and installer again, and copies them unchanged.
+      # The package step checks the arm64 archive, installer, and image again, and copies them
+      # unchanged.
       - name: Check the Linux arm64 files against the SHA256SUMS that their job checked
         run: |
           cd "$RUNNER_TEMP/linux-arm64"
@@ -134,9 +141,15 @@ jobs:
               cargo xtask package --target x86_64-unknown-linux-musl --include /runner-temp/include \
                 --built-from "$GITHUB_SHA" --out-dir /runner-temp/release-files'
 
-      # The runner image includes Podman and rustup. artifact-check installs and runs the Linux
-      # x86-64 files with no network, in the pinned image and in the images that
-      # xtask/ci/distribution-images pins. It checks the contents of the arm64 files and the
+      # The runner image includes Podman and rustup. The image task builds the x86-64 container
+      # image around the executable of the checked x86-64 archive, with no network, and adds it
+      # to SHA256SUMS.
+      - name: Build the Linux x86-64 container image
+        run: cargo xtask image --dir "$RUNNER_TEMP/release-files"
+
+      # artifact-check installs and runs the Linux x86-64 files with no network, in the pinned
+      # image and in the images that xtask/ci/distribution-images pins, and loads and runs the
+      # x86-64 container image. It checks the contents of the arm64 files and image and of the
       # macOS archive, which their own jobs built and checked.
       - name: Run cargo xtask artifact-check
         run: cargo xtask artifact-check --dir "$RUNNER_TEMP/release-files"
