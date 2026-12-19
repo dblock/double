@@ -9,8 +9,8 @@ dependencies = [
  "build-dependency",
  "dev-only-dependency",
  "licensed-dependency",
+ "other-target-dependency",
  "proc-macro-dependency",
- "windows-only-dependency",
 ]
 
 [[package]]
@@ -41,6 +41,10 @@ name = "macro-only-dependency"
 version = "0.1.0"
 
 [[package]]
+name = "other-target-dependency"
+version = "0.1.0"
+
+[[package]]
 name = "proc-macro-dependency"
 version = "0.1.0"
 dependencies = [
@@ -49,8 +53,4 @@ dependencies = [
 
 [[package]]
 name = "transitive-dependency"
-version = "0.1.0"
-
-[[package]]
-name = "windows-only-dependency"
 version = "0.1.0"
