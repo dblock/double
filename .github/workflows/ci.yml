@@ -224,7 +224,7 @@ jobs:
         run: bash -euo pipefail -c "$CHECK"
 
   windows:
-    name: windows (build, Clippy, and tests)
+    name: windows (build, Clippy, tests, and archive)
     runs-on: windows-2025
     env:
       CARGO_INCREMENTAL: 0
@@ -282,6 +282,28 @@ jobs:
       # Clippy also checks the code that only Windows builds. The tests run with the network on.
       - name: Build the workspace, run the tests, and run Clippy
         run: cargo xtask ci --steps build,test,clippy
+
+      - name: Build the x86_64-pc-windows-msvc archive
+        run: cargo xtask package --target x86_64-pc-windows-msvc --out-dir "$RUNNER_TEMP/package"
+
+      # The same commands as the Windows section of docs/install-cli.md, with the version that
+      # the manifest has.
+      - name: Check the archive against SHA256SUMS and run its azure-double.exe
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).packages |
+            Where-Object name -eq "azure-double" | ForEach-Object version
+          Set-Location "$env:RUNNER_TEMP\package"
+          $name = "azure-double-$version-x86_64-pc-windows-msvc.zip"
+          $rows = @(Get-Content SHA256SUMS | Where-Object { $_ -cmatch '^[0-9a-f]{64}  (.+)$' -and $Matches[1] -ceq $name })
+          if ($rows.Count -ne 1) { throw "SHA256SUMS doesn't list $name exactly once." }
+          $listed = $rows[0].Substring(0, 64)
+          if ((Get-FileHash -Algorithm SHA256 $name).Hash -ne $listed) { throw "$name doesn't match SHA256SUMS." }
+          Expand-Archive $name -DestinationPath "$env:RUNNER_TEMP\extracted" -ErrorAction Stop
+          $printed = & "$env:RUNNER_TEMP\extracted\azure-double-$version-x86_64-pc-windows-msvc\bin\azure-double.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "azure-double.exe exited with $LASTEXITCODE." }
+          $printed
+          if ($printed -cne "azure-double $version") { throw "azure-double.exe printed $printed, not azure-double $version." }
 
   portal-browser-tests:
     name: Check the built portal pages
