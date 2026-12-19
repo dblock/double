@@ -98,7 +98,14 @@ impl ScratchClone {
         );
         clone.write("xtask/src/main.rs", XTASK);
         clone.write(".gitignore", "/target\n");
-        for file in ["clippy.toml", "rustfmt.toml", "rust-toolchain.toml"] {
+        // Copying .gitattributes keeps Rust files LF in the hook's copy of the index when Git
+        // converts line endings on checkout.
+        for file in [
+            ".gitattributes",
+            "clippy.toml",
+            "rustfmt.toml",
+            "rust-toolchain.toml",
+        ] {
             fs::copy(root.join(file), clone.dir.join(file)).expect("the configuration is copied");
         }
         // The hook passes `--locked`, so the lockfile is committed with the workspace.
@@ -117,7 +124,10 @@ impl ScratchClone {
             hooks.join("pre-commit"),
         )
         .expect("the hook is copied");
+        // Git converts line endings on checkout, as it does by default on Windows, so the test
+        // shows that the copied .gitattributes keeps the hook's copy of the index LF.
         for (key, value) in [
+            ("core.autocrlf", "true"),
             ("core.hooksPath", ".githooks"),
             ("user.name", "dev"),
             ("user.email", "dev@example.com"),

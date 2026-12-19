@@ -2,7 +2,9 @@
 //! only the steps that `--steps` names, and runs every step when `DOUBLE_TEST_CI_STEPS` is set
 //! without `--runtime`.
 
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::path::Path;
 use std::process::Command;
 
