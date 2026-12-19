@@ -48,8 +48,8 @@ artifact-check-command = [
   }
   sha256sum --check --strict SHA256SUMS
   expected=$(printf '%s\n' "azure-double-$version-aarch64-apple-darwin.tar.gz" \
-    "azure-double-$version-x86_64-unknown-linux-gnu-install.sh" \
-    "azure-double-$version-x86_64-unknown-linux-gnu.tar.gz" | sort)
+    "azure-double-$version-x86_64-unknown-linux-musl-install.sh" \
+    "azure-double-$version-x86_64-unknown-linux-musl.tar.gz" | sort)
   listed=$(sed 's/^[0-9a-f]\{64\}  //' SHA256SUMS | sort)
   selected=$(jq --raw-output '.assets[].filename' "azure-double-$version.assets.json" | sort)
   compare "SHA256SUMS lists" "$listed" "$expected"

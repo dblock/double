@@ -1,9 +1,12 @@
 //! Installs a release in a clean Azure Linux 4 container and checks the installed CLI and the
-//! listeners `azure-double start` runs.
+//! listeners `azure-double start` runs. For the release's static Linux build, it also installs
+//! the release in a clean container of each image in `xtask/ci/distribution-images`, and checks
+//! that the CLI starts there.
 //!
-//! The container runs the pinned base image unchanged, with no network, no source tree, no
-//! compiler, and no container-engine socket. The checks add a `dev` account, as a first login on
-//! a new machine finds it, and run the installer and the CLI as `dev`.
+//! The containers run the pinned images unchanged, with no network, no source tree, no
+//! compiler, and no container-engine socket. The checks add a `dev` account to the Azure Linux 4
+//! container, as a first login on a new machine finds it, and run the installer and the CLI as
+//! `dev`. In the other images, they run as root.
 
 use std::collections::hash_map::{DefaultHasher, RandomState};
 use std::error::Error;
@@ -37,8 +40,9 @@ const ENDPOINTS: [(&str, &str, u16); 5] = [
     ("keyVault", "localhost", 7404),
 ];
 const CHECKS: usize = 12;
-/// The release target whose files hold the installer.
-const TARGET: &str = release::TARGETS[0];
+/// Images of other Linux distributions, each pinned by digest, one per line. The release's static
+/// build must run in each one. The CI workflow pulls them before it turns the network off.
+const DISTRIBUTIONS: &str = include_str!("../ci/distribution-images");
 /// A path that no Azure service API uses, so no provider route serves it.
 const UNROUTED: &str = "azure-double-artifact-check/unrouted";
 
@@ -93,12 +97,12 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error
 
     let result = check(&mut run, &release);
     let cleanup = run.cleanup();
-    let failed = result?;
+    let (failed, ran) = result?;
     cleanup?;
     if failed == 0 {
         Ok(())
     } else {
-        Err(format!("artifact checks failed: {failed} of {CHECKS}").into())
+        Err(format!("artifact checks failed: {failed} of {ran}").into())
     }
 }
 
@@ -136,22 +140,25 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Arguments, String> 
     Ok(parsed)
 }
 
-/// Reads the release of `version` from `dir` and checks it against `SHA256SUMS`, before any
-/// container starts. `SHA256SUMS` lists every file in `dir`: the installer, the archive for
-/// [`TARGET`], and any archive of `version` for another release target. Each listed file has
-/// its listed checksum, and each archive holds the files of its target, with the same license
-/// and notices as the archive for [`TARGET`].
-fn read_release(dir: &Path, version: String) -> Result<Release, Box<dyn Error>> {
+/// Each file that `SHA256SUMS` lists, with its SHA-256.
+type Listed = Vec<(String, String)>;
+
+/// Reads `SHA256SUMS` in `dir`, and returns its text and each file it lists with its checksum.
+/// Fails when a line isn't a checksum and a file name, a file isn't one of a release of
+/// `version`, a file is listed twice, or `dir` holds a file that isn't listed.
+fn read_sums(dir: &Path, version: &str) -> Result<(String, Listed), Box<dyn Error>> {
     let sums = fs::read_to_string(dir.join(SUMS))
         .map_err(|error| format!("could not read {}: {error}", dir.join(SUMS).display()))?;
-    let installer = package::installer_name(&version, TARGET);
-    let mut known = vec![(installer.clone(), None)];
-    known.extend(
-        release::TARGETS
-            .iter()
-            .map(|target| (package::archive_name(&version, target), Some(*target))),
-    );
-    let mut listed = Vec::new();
+    let known: Vec<String> = package::LINUX_TARGETS
+        .iter()
+        .map(|target| package::installer_name(version, target))
+        .chain(
+            release::BUILD_TARGETS
+                .iter()
+                .map(|target| package::archive_name(version, target)),
+        )
+        .collect();
+    let mut listed: Listed = Vec::new();
     for line in sums.lines() {
         let Some((hash, name)) = line.split_once("  ").filter(|(hash, _)| {
             hash.len() == 64
@@ -161,7 +168,7 @@ fn read_release(dir: &Path, version: String) -> Result<Release, Box<dyn Error>> 
         }) else {
             return Err(format!("{SUMS} has a line that is not <sha256>  <file>: {line}").into());
         };
-        if !known.iter().any(|(known, _)| known == name) {
+        if !known.iter().any(|known| known == name) {
             return Err(format!(
                 "{SUMS} lists {name}, which is not a file of the release of {PACKAGE} {version}."
             )
@@ -184,11 +191,56 @@ fn read_release(dir: &Path, version: String) -> Result<Release, Box<dyn Error>> 
             .into());
         }
     }
+    Ok((sums, listed))
+}
+
+/// Reads the release of `version` from `dir` and checks it against `SHA256SUMS`, before any
+/// container starts. `SHA256SUMS` lists every file in `dir`: the installer and the archive of one
+/// of [`package::LINUX_TARGETS`], and any archive of `version` for another release target. Each
+/// listed file has its listed checksum, and each archive holds the files of its target, with the
+/// same license and notices as the Linux archive.
+fn read_release(dir: &Path, version: String) -> Result<Release, Box<dyn Error>> {
+    let (sums, listed) = read_sums(dir, &version)?;
+    let is_listed = |name: &str| listed.iter().any(|(listed, _)| listed == name);
+    let linux: Vec<&'static str> = package::LINUX_TARGETS
+        .iter()
+        .copied()
+        .filter(|target| is_listed(&package::installer_name(&version, target)))
+        .collect();
+    let [target] = linux[..] else {
+        return Err(format!(
+            "{SUMS} lists {} installers, not the installer of {PACKAGE} {version} for one of {}.",
+            linux.len(),
+            package::LINUX_TARGETS.join(" or ")
+        )
+        .into());
+    };
+    let linux_archive = package::archive_name(&version, target);
+    for other in package::LINUX_TARGETS {
+        let name = package::archive_name(&version, other);
+        if other != target && is_listed(&name) {
+            return Err(format!(
+                "{SUMS} lists {name} beside the installer for {target}. A release holds one \
+                 Linux build."
+            )
+            .into());
+        }
+    }
+    let mut wanted = vec![
+        (package::installer_name(&version, target), None),
+        (linux_archive.clone(), Some(target)),
+    ];
+    wanted.extend(
+        release::TARGETS
+            .iter()
+            .filter(|other| !package::has_installer(other))
+            .map(|other| (package::archive_name(&version, other), Some(*other))),
+    );
     let mut files = Vec::new();
     let mut docs: Option<package::Docs> = None;
-    for (name, target) in known {
+    for (name, archive_target) in wanted {
         let Some((_, listed_hash)) = listed.iter().find(|(listed, _)| *listed == name) else {
-            if target.is_none_or(|target| target == TARGET) {
+            if archive_target.is_none_or(|archive_target| archive_target == target) {
                 return Err(format!("{SUMS} does not list {name}.").into());
             }
             continue;
@@ -200,16 +252,16 @@ fn read_release(dir: &Path, version: String) -> Result<Release, Box<dyn Error>> 
         if hash != *listed_hash {
             return Err(format!("{name} has SHA-256 {hash}, which {SUMS} does not list").into());
         }
-        if let Some(target) = target {
-            let shipped = package::check_archive(&name, &bytes, &version, target)?;
+        if let Some(archive_target) = archive_target {
+            let shipped = package::check_archive(&name, &bytes, &version, archive_target)?;
             match &docs {
                 None => docs = Some(shipped),
                 Some(first)
                     if first.license == shipped.license && first.notices == shipped.notices => {}
                 Some(_) => {
                     return Err(format!(
-                        "{name} ships another LICENSE or THIRD-PARTY-NOTICES.txt than {}.",
-                        package::archive_name(&version, TARGET)
+                        "{name} ships another LICENSE or THIRD-PARTY-NOTICES.txt than \
+                         {linux_archive}."
                     )
                     .into());
                 }
@@ -219,6 +271,7 @@ fn read_release(dir: &Path, version: String) -> Result<Release, Box<dyn Error>> 
     }
     Ok(Release {
         version,
+        target,
         files,
         sums,
     })
@@ -237,6 +290,8 @@ fn run_id() -> String {
 /// The files the check copies into the container, the installer first, with their checksums.
 struct Release {
     version: String,
+    /// The Linux target of the installer and its archive.
+    target: &'static str,
     files: Vec<(String, Vec<u8>, String)>,
     sums: String,
 }
@@ -318,12 +373,19 @@ impl Run {
     }
 }
 
-/// Starts the container and runs each check. Returns the number of checks that failed.
-fn check(run: &mut Run, release: &Release) -> Result<usize, Box<dyn Error>> {
-    // The base image is pulled by digest only when it is missing. A run never removes it.
-    if !run.engine(&["image", "inspect", IMAGE])?.status.success() {
-        run.engine_ok(&["pull", IMAGE])?;
+/// Pulls `image` by digest when the engine doesn't have it. A run never removes an image, since
+/// other runs share it.
+fn pull(run: &Run, image: &str) -> Result<(), String> {
+    if !run.engine(&["image", "inspect", image])?.status.success() {
+        run.engine_ok(&["pull", image])?;
     }
+    Ok(())
+}
+
+/// Starts the container and runs each check. Returns the number of checks that failed and the
+/// number that ran.
+fn check(run: &mut Run, release: &Release) -> Result<(usize, usize), Box<dyn Error>> {
+    pull(run, IMAGE)?;
     let container = format!("double-{}-artifact", run.id);
     run.record(&container)?;
     let label = format!("{LABEL}={}", run.id);
@@ -362,18 +424,66 @@ fn check(run: &mut Run, release: &Release) -> Result<usize, Box<dyn Error>> {
         ("start", &|| target.start(&release.version)),
     ];
     let mut failed = 0;
-    let mut stdout = io::stdout().lock();
-    for (name, check) in checks {
-        match check() {
+    let mut ran = 0;
+    let mut report = |name: &str, result: Check| -> io::Result<()> {
+        let mut stdout = io::stdout().lock();
+        ran += 1;
+        match result {
             Ok(()) => writeln!(stdout, "ok {name}")?,
             Err(reason) => {
                 failed += 1;
                 writeln!(stdout, "FAILED {name}: {}", reason.replace('\n', "\\n"))?;
             }
         }
-        stdout.flush()?;
+        stdout.flush()
+    };
+    for (name, check) in checks {
+        report(name, check())?;
     }
-    Ok(failed)
+    for image in distributions() {
+        let name = distribution_name(image);
+        if !package::is_static(release.target) {
+            let mut stdout = io::stdout().lock();
+            writeln!(
+                stdout,
+                "skip {name}: {} links the C library of the machine that built it",
+                release.target
+            )?;
+            continue;
+        }
+        // A failed pull fails this distribution's check, and the others still run.
+        let result = match pull(run, image) {
+            Ok(()) => {
+                let container = format!("double-{}-{}", run.id, name.replace([':', '.'], "-"));
+                run.record(&container)?;
+                Distribution {
+                    engine: run.engine,
+                    container: &container,
+                }
+                .check(image, &label, release)
+            }
+            Err(error) => Err(format!("could not pull {image}: {error}")),
+        };
+        report(&name, result)?;
+    }
+    Ok((failed, ran))
+}
+
+/// The image references in [`DISTRIBUTIONS`].
+fn distributions() -> impl Iterator<Item = &'static str> {
+    DISTRIBUTIONS.lines().filter(|line| !line.trim().is_empty())
+}
+
+/// The name of a check in another distribution: its image's repository and tag, such as
+/// `ubuntu:22.04`.
+fn distribution_name(image: &str) -> String {
+    let reference = image
+        .split_once('@')
+        .map_or(image, |(reference, _)| reference);
+    reference
+        .rsplit_once('/')
+        .map_or(reference, |(_, name)| name)
+        .to_owned()
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -915,6 +1025,132 @@ impl Target<'_> {
     }
 }
 
+/// Starts `azure-double start` as root, waits up to 10 s for its readiness line, runs
+/// `azure-double service show` against it, and stops it with SIGINT. It prints the readiness
+/// line, then `service <status>` and `exit <status>`. It runs in POSIX `sh`, with only the
+/// utilities that a minimal image of each distribution has.
+const DISTRIBUTION_START: &str = r#"cd /tmp
+azure-double start --output json >start.out 2>start.err &
+pid=$!
+i=0
+until [ -s start.out ]; do
+  if ! kill -0 "$pid" 2>/dev/null || [ "$i" -ge 1000 ]; then
+    echo "no readiness line" >&2
+    cat start.err >&2
+    kill -9 "$pid" 2>/dev/null
+    exit 1
+  fi
+  i=$((i + 1))
+  sleep 0.01
+done
+head -n 1 start.out
+azure-double service show >service.out 2>&1
+echo "service $?"
+if kill -INT "$pid"; then
+  wait "$pid"
+  echo "exit $?"
+else
+  echo "exited before SIGINT"
+fi
+cat service.out start.err >&2
+"#;
+
+/// A container of another distribution's image.
+struct Distribution<'a> {
+    engine: &'static str,
+    container: &'a str,
+}
+
+impl Distribution<'_> {
+    fn exec(&self, args: &[&str]) -> Result<Output, String> {
+        Command::new(self.engine)
+            .args(["exec", "--user", "root", "--workdir", "/tmp"])
+            .arg(self.container)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| format!("could not start {}: {error}", self.engine))
+    }
+
+    /// Starts the container from `image` with no network, installs the release as root, and
+    /// checks that `azure-double` prints its version and starts.
+    fn check(&self, image: &str, label: &str, release: &Release) -> Check {
+        let output = Command::new(self.engine)
+            .args([
+                "run",
+                "--detach",
+                "--name",
+                self.container,
+                "--label",
+                label,
+            ])
+            .args(["--network", "none", "--pull=never", image])
+            .args(["tail", "-f", "/dev/null"])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| format!("could not start {}: {error}", self.engine))?;
+        expect(
+            output.status.success(),
+            &format!("the {image} container did not start"),
+            &output,
+        )?;
+        let (installer, bytes, _) = &release.files[0];
+        let mut child = Command::new(self.engine)
+            .args(["exec", "--interactive", "--user", "root", self.container])
+            .args(["sh", "-c", "cat > \"/tmp/$1\"", "sh", installer])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("could not start {}: {error}", self.engine))?;
+        let mut stdin = child.stdin.take().ok_or("no standard input")?;
+        stdin.write_all(bytes).map_err(|error| error.to_string())?;
+        drop(stdin);
+        let output = child
+            .wait_with_output()
+            .map_err(|error| error.to_string())?;
+        expect(
+            output.status.success(),
+            &format!("copying {installer} failed"),
+            &output,
+        )?;
+        let install = self.exec(&["sh", &format!("/tmp/{installer}")])?;
+        expect(
+            install.status.success()
+                && text(&install.stdout)
+                    == format!(
+                        "Installed {PACKAGE} {} in /usr/local/bin/{PACKAGE}.\n",
+                        release.version
+                    ),
+            "the installer did not install into /usr/local as root",
+            &install,
+        )?;
+        let version = self.exec(&["azure-double", "--version"])?;
+        expect(
+            version.status.success()
+                && text(&version.stdout) == format!("{PACKAGE} {}\n", release.version),
+            &format!(
+                "--version is not exactly \"{PACKAGE} {}\" with exit 0",
+                release.version
+            ),
+            &version,
+        )?;
+        let start = self.exec(&["timeout", "30", "sh", "-c", DISTRIBUTION_START])?;
+        let stdout = text(&start.stdout);
+        let lines: Vec<&str> = stdout.lines().collect();
+        let ready = lines
+            .first()
+            .and_then(|line| serde_json::from_str::<Value>(line).ok());
+        expect(
+            start.status.success()
+                && ready.is_some_and(|ready| ready["ready"] == true)
+                && lines.get(1..) == Some(&["service 0", "exit 0"][..]),
+            "start did not report readiness, answer service show, and exit 0 after SIGINT",
+            &start,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1005,7 +1241,7 @@ mod tests {
     fn reads_every_archive_that_sha256sums_lists() {
         let scratch = Scratch::new("every");
         let mut sums = scratch.write(
-            "azure-double-1.2.3-x86_64-unknown-linux-gnu-install.sh",
+            "azure-double-1.2.3-x86_64-unknown-linux-musl-install.sh",
             b"#!/bin/sh\n",
         );
         for target in release::TARGETS {
@@ -1026,23 +1262,74 @@ mod tests {
         assert_eq!(
             names,
             [
-                "azure-double-1.2.3-x86_64-unknown-linux-gnu-install.sh",
-                "azure-double-1.2.3-x86_64-unknown-linux-gnu.tar.gz",
+                "azure-double-1.2.3-x86_64-unknown-linux-musl-install.sh",
+                "azure-double-1.2.3-x86_64-unknown-linux-musl.tar.gz",
                 "azure-double-1.2.3-aarch64-apple-darwin.tar.gz",
             ]
         );
         assert_eq!(release.installer(), names[0]);
+        assert_eq!(release.target, "x86_64-unknown-linux-musl");
         assert_eq!(release.sums, sums);
+    }
+
+    #[test]
+    fn reads_a_local_build_and_refuses_two_linux_builds() {
+        let scratch = Scratch::new("local");
+        let (gnu, musl) = ("x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl");
+        let local = scratch.write(&package::installer_name("1.2.3", gnu), b"#!/bin/sh\n")
+            + &scratch.write(&package::archive_name("1.2.3", gnu), &archive(gnu, b"n"));
+        fs::write(scratch.0.join(SUMS), &local).expect("the sums are written");
+        let release = read_release(&scratch.0, "1.2.3".to_owned()).expect("the local build");
+        assert_eq!(release.target, gnu);
+        assert_eq!(release.files.len(), 2);
+
+        let musl_archive = package::archive_name("1.2.3", musl);
+        let both = local.clone() + &scratch.write(&musl_archive, &archive(musl, b"n"));
+        fs::write(scratch.0.join(SUMS), &both).expect("the sums are written");
+        assert_eq!(
+            scratch.error(),
+            format!(
+                "{SUMS} lists {musl_archive} beside the installer for {gnu}. A release holds one \
+                 Linux build."
+            )
+        );
+
+        let two = both + &scratch.write(&package::installer_name("1.2.3", musl), b"#!/bin/sh\n");
+        fs::write(scratch.0.join(SUMS), two).expect("the sums are written");
+        assert_eq!(
+            scratch.error(),
+            format!(
+                "{SUMS} lists 2 installers, not the installer of azure-double 1.2.3 for one of \
+                 x86_64-unknown-linux-musl or x86_64-unknown-linux-gnu."
+            )
+        );
+    }
+
+    #[test]
+    fn names_each_distribution_by_its_repository_and_tag() {
+        assert_eq!(
+            distribution_name("docker.io/library/ubuntu:22.04@sha256:00"),
+            "ubuntu:22.04"
+        );
+        assert!(distributions().next().is_some());
+        for image in distributions() {
+            let (_, digest) = image.split_once("@sha256:").expect("a digest");
+            assert!(
+                digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "{image} is not pinned by digest"
+            );
+        }
     }
 
     #[test]
     fn refuses_a_file_that_is_unlisted_misnamed_changed_or_unlike_the_others() {
         let scratch = Scratch::new("refused");
-        let installer = "azure-double-1.2.3-x86_64-unknown-linux-gnu-install.sh";
-        let linux = package::archive_name("1.2.3", TARGET);
+        let target = "x86_64-unknown-linux-musl";
+        let installer = "azure-double-1.2.3-x86_64-unknown-linux-musl-install.sh";
+        let linux = package::archive_name("1.2.3", target);
         let mac = package::archive_name("1.2.3", "aarch64-apple-darwin");
         let base = scratch.write(installer, b"#!/bin/sh\n")
-            + &scratch.write(&linux, &archive(TARGET, b"n"));
+            + &scratch.write(&linux, &archive(target, b"n"));
         fs::write(scratch.0.join(SUMS), &base).expect("the sums are written");
         read_release(&scratch.0, "1.2.3".to_owned()).expect("the Linux release alone");
 

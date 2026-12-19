@@ -17,7 +17,7 @@ pub const LOCAL_TARGET: &str = "x86_64-unknown-linux-gnu";
 pub const MACOS_TARGET: &str = "aarch64-apple-darwin";
 
 /// The targets a release builds the executables for. The first one also gets the installer.
-pub const TARGETS: [&str; 2] = [LOCAL_TARGET, MACOS_TARGET];
+pub const TARGETS: [&str; 2] = [STATIC_TARGET, MACOS_TARGET];
 
 /// Every target that `cargo xtask package` builds. The notices cover the crates that any of them
 /// links, so they hold for every build of the task.

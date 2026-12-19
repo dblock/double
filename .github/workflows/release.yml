@@ -67,19 +67,22 @@ jobs:
           name: binary-aarch64-apple-darwin
           path: ${{ runner.temp }}/include
 
-      # Builds in the pinned Azure Linux 4 image, which CI and the release job use, so the Linux
-      # executable links against that image's C library. The dispatched commit is the release
-      # source, because the workflow passes no version to the release tool.
+      # Builds in the pinned Azure Linux 4 image, which CI and the release job use. The Linux
+      # executable links musl statically, so it runs on other Linux distributions too. The
+      # dispatched commit is the release source, because the workflow passes no version to the
+      # release tool.
       - name: Build the Linux files and add the macOS archive
         run: |
           podman run --rm --volume "$GITHUB_WORKSPACE:/double" --volume "$RUNNER_TEMP:/runner-temp" \
             --workdir /double --env PORTAL=false --env GITHUB_SHA "$(cat "$IMAGE_FILE")" bash -euo pipefail -c '
-              bash xtask/ci/prepare.sh system tools
+              bash xtask/ci/prepare.sh system tools musl
               export PATH="$HOME/.cargo/bin:$PATH"
-              cargo xtask package --include /runner-temp/include --built-from "$GITHUB_SHA" --out-dir /runner-temp/release-files'
+              cargo xtask package --target x86_64-unknown-linux-musl --include /runner-temp/include \
+                --built-from "$GITHUB_SHA" --out-dir /runner-temp/release-files'
 
       # The runner image includes Podman and rustup. artifact-check installs and runs the Linux
-      # files in the pinned image with no network, and checks the contents of the macOS archive.
+      # files with no network, in the pinned image and in the images that
+      # xtask/ci/distribution-images pins, and checks the contents of the macOS archive.
       - name: Run cargo xtask artifact-check
         run: cargo xtask artifact-check --dir "$RUNNER_TEMP/release-files"
 
@@ -88,7 +91,7 @@ jobs:
         run: |
           version=$(cargo metadata --format-version 1 --no-deps | jq --raw-output '.packages[] | select(.name == "azure-double") | .version')
           mkdir "$RUNNER_TEMP/extracted"
-          tar -xzf "$RUNNER_TEMP/release-files/azure-double-$version-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP/extracted" --strip-components=1
+          tar -xzf "$RUNNER_TEMP/release-files/azure-double-$version-x86_64-unknown-linux-musl.tar.gz" -C "$RUNNER_TEMP/extracted" --strip-components=1
           printed=$(podman run --rm --network none --volume "$RUNNER_TEMP/extracted:/extracted:ro" "$(cat "$IMAGE_FILE")" /extracted/bin/azure-double --version)
           echo "$printed"
           test "$printed" = "azure-double $version"

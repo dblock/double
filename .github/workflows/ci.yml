@@ -175,6 +175,8 @@ jobs:
           for _ in $(seq 50); do [[ -S $socket_dir/podman.sock ]] && break; sleep 0.2; done
           chmod 666 "$socket_dir/podman.sock"
           podman pull "$(cat xtask/ci/azure-linux-image)"
+          # artifact-check runs the release's static build in these images too.
+          xargs -n 1 podman pull < xtask/ci/distribution-images
           podman run --rm --network none --volume "$HOME_VOLUME:/home/dev" --user dev --workdir /home/dev/double \
             --volume "$socket_dir/podman.sock:/run/podman/podman.sock" \
             --env CONTAINER_HOST=unix:///run/podman/podman.sock \

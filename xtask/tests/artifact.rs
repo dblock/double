@@ -1,10 +1,10 @@
 //! Builds a release with `cargo xtask package` and checks it with `cargo xtask artifact-check`,
 //! as a maintainer runs them.
 //!
-//! The tests need an x86-64 Linux host with `tar` and `sha256sum`. `static_build_with_musl` also
-//! needs musl's C compiler and Rust's `x86_64-unknown-linux-musl` target, which
-//! `bash xtask/ci/prepare.sh musl` installs. The tests that run
-//! `artifact-check` also need Podman on `PATH`, and fail without it.
+//! The tests need an x86-64 Linux host with `tar` and `sha256sum`. The tests that build the
+//! release's static executable also need musl's C compiler and Rust's
+//! `x86_64-unknown-linux-musl` target, which `bash xtask/ci/prepare.sh musl` installs. The tests
+//! that run `artifact-check` or a container also need Podman on `PATH`, and fail without it.
 //! `included_archives_and_another_version_with_podman` also needs a working tree that matches
 //! `HEAD`, because `--built-from` refuses local changes.
 
@@ -15,12 +15,14 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output};
 
 const XTASK: &str = env!("CARGO_BIN_EXE_xtask");
-const TARGET: &str = "x86_64-unknown-linux-gnu";
-/// The Linux target whose executable links musl statically.
-const STATIC: &str = "x86_64-unknown-linux-musl";
+/// The release's Linux target, whose executable links musl statically.
+const RELEASE: &str = "x86_64-unknown-linux-musl";
+/// The target that `cargo xtask package` builds by default, against the build machine's C library.
+const LOCAL: &str = "x86_64-unknown-linux-gnu";
 /// The release target whose archive the tests build with `tar`, as if another machine built it.
 const FOREIGN: &str = "aarch64-apple-darwin";
 const LABEL: &str = "org.azure.double.run";
+/// The checks in the pinned Azure Linux 4 image, which run for every Linux build.
 const CHECKS: [&str; 12] = [
     "environment",
     "archive",
@@ -35,6 +37,30 @@ const CHECKS: [&str; 12] = [
     "portal",
     "start",
 ];
+
+/// The other distributions' images that `artifact-check` runs the release's static build in.
+fn distributions() -> Vec<String> {
+    fs::read_to_string(workspace().join("xtask/ci/distribution-images"))
+        .expect("the distribution images are listed")
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The name of each distribution's check, such as `ubuntu:22.04`.
+fn distribution_checks() -> Vec<String> {
+    distributions()
+        .iter()
+        .map(|image| {
+            let reference = image.split_once('@').expect("a digest").0;
+            reference
+                .rsplit_once('/')
+                .expect("a repository")
+                .1
+                .to_owned()
+        })
+        .collect()
+}
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -121,11 +147,12 @@ fn succeeded(output: &Output, what: &str) -> String {
 struct Release {
     dir: PathBuf,
     version: String,
+    target: &'static str,
 }
 
 impl Release {
     fn stem(&self) -> String {
-        format!("azure-double-{}-{TARGET}", self.version)
+        format!("azure-double-{}-{}", self.version, self.target)
     }
 
     fn installer(&self) -> String {
@@ -137,9 +164,20 @@ impl Release {
     }
 }
 
-/// Runs `cargo xtask package --out-dir <out>` and reads the version from the files it wrote.
+/// Runs `cargo xtask package --out-dir <out>` for the default target, [`LOCAL`], and reads the
+/// version from the files it wrote.
 fn package(out: &Path) -> Release {
-    let stdout = succeeded(&xtask(&["package", "--out-dir", utf8(out)]), "package");
+    package_for(out, LOCAL)
+}
+
+/// Runs `cargo xtask package --out-dir <out>`, with `--target <target>` unless it is the default,
+/// and reads the version from the files it wrote.
+fn package_for(out: &Path, target: &'static str) -> Release {
+    let mut args = vec!["package", "--out-dir", utf8(out)];
+    if target != LOCAL {
+        args.extend(["--target", target]);
+    }
+    let stdout = succeeded(&xtask(&args), "package");
     assert_eq!(
         stdout.lines().last(),
         Some(utf8(out)),
@@ -150,13 +188,14 @@ fn package(out: &Path) -> Release {
         .filter_map(|entry| entry.expect("an entry").file_name().into_string().ok())
         .find_map(|name| {
             name.strip_prefix("azure-double-")?
-                .strip_suffix(&format!("-{TARGET}.tar.gz"))
+                .strip_suffix(&format!("-{target}.tar.gz"))
                 .map(str::to_owned)
         })
         .expect("package wrote an archive");
     Release {
         dir: out.to_path_buf(),
         version,
+        target,
     }
 }
 
@@ -326,8 +365,9 @@ fn assert_podman() {
     assert!(present, "the artifact check needs Podman on PATH");
 }
 
-/// Asserts that every check of an `artifact-check` run passed and that it left no container.
-fn assert_checks_passed(result: &Output, scratch: &Scratch) -> String {
+/// Asserts that `artifact-check` ran exactly the checks in `passed`, in order, that each passed,
+/// and that the run left no container.
+fn assert_checks_passed(result: &Output, scratch: &Scratch, passed: &[String]) -> String {
     let stdout = text(&result.stdout);
     // The output is the evidence of the run, so the test shows it.
     let _ = writeln!(io::stderr(), "artifact-check:\n{stdout}");
@@ -337,7 +377,7 @@ fn assert_checks_passed(result: &Output, scratch: &Scratch) -> String {
         .iter()
         .filter_map(|line| line.strip_prefix("ok "))
         .collect();
-    assert_eq!(checks, CHECKS);
+    assert_eq!(checks, passed);
     let id = lines
         .iter()
         .find_map(|line| line.strip_prefix("run "))
@@ -447,7 +487,7 @@ fn next_version_cargo(scratch: &Scratch, version: &str) -> (PathBuf, String) {
 fn included_archives_and_another_version_with_podman() {
     assert_podman();
     let scratch = Scratch::new("included");
-    let release = package(&scratch.path("linux"));
+    let release = package_for(&scratch.path("linux"), RELEASE);
     let foreign = scratch.path("foreign");
     fs::create_dir(&foreign).expect("the foreign directory is created");
     let name = foreign_archive(&release, &scratch, &foreign);
@@ -459,6 +499,8 @@ fn included_archives_and_another_version_with_podman() {
     let out = scratch.path("out");
     let packaged = xtask(&[
         "package",
+        "--target",
+        RELEASE,
         "--out-dir",
         utf8(&out),
         "--include",
@@ -521,7 +563,7 @@ fn included_archives_and_another_version_with_podman() {
         ],
         Some(&cargo),
     );
-    let stdout = assert_checks_passed(&result, &scratch);
+    let stdout = assert_checks_passed(&result, &scratch, &release_checks());
     for file in [release.installer(), release.archive(), name] {
         assert!(
             stdout
@@ -532,13 +574,23 @@ fn included_archives_and_another_version_with_podman() {
     }
 }
 
+/// The checks that `artifact-check` runs on the release's static build: those in Azure Linux 4,
+/// then one in each other distribution.
+fn release_checks() -> Vec<String> {
+    CHECKS
+        .iter()
+        .map(|check| (*check).to_owned())
+        .chain(distribution_checks())
+        .collect()
+}
+
 #[test]
 fn artifact_check_with_podman() {
     assert_podman();
     let scratch = Scratch::new("runtime");
-    let release = package(&scratch.path("out"));
+    let release = package_for(&scratch.path("out"), RELEASE);
     let result = xtask(&["artifact-check", "--dir", utf8(&release.dir)]);
-    let stdout = assert_checks_passed(&result, &scratch);
+    let stdout = assert_checks_passed(&result, &scratch, &release_checks());
     let lines: Vec<&str> = stdout.lines().collect();
     assert!(lines.contains(&"engine podman"), "{stdout}");
     assert!(
@@ -559,13 +611,13 @@ fn static_build_with_musl() {
     let scratch = Scratch::new("static");
     let out = scratch.path("out");
     let stdout = succeeded(
-        &xtask(&["package", "--target", STATIC, "--out-dir", utf8(&out)]),
+        &xtask(&["package", "--target", RELEASE, "--out-dir", utf8(&out)]),
         "package --target x86_64-unknown-linux-musl",
     );
     assert_eq!(stdout.lines().last(), Some(utf8(&out)));
     let archive = names(&out)
         .into_iter()
-        .find(|name| name.ends_with(&format!("-{STATIC}.tar.gz")))
+        .find(|name| name.ends_with(&format!("-{RELEASE}.tar.gz")))
         .expect("package wrote the archive");
     let stem = archive
         .strip_suffix(".tar.gz")
@@ -573,7 +625,7 @@ fn static_build_with_musl() {
         .to_owned();
     let version = stem
         .strip_prefix("azure-double-")
-        .and_then(|rest| rest.strip_suffix(&format!("-{STATIC}")))
+        .and_then(|rest| rest.strip_suffix(&format!("-{RELEASE}")))
         .expect("the archive names the version")
         .to_owned();
     let installer = format!("{stem}-install.sh");
@@ -651,4 +703,24 @@ fn static_build_with_musl() {
         notices.contains("Copyright © 2005-2020 Rich Felker, et al."),
         "{notices}"
     );
+}
+
+/// A local build links the GNU C library of the machine that built it, so `artifact-check` runs
+/// its checks in Azure Linux 4 and skips the other distributions for it.
+#[test]
+fn local_build_skips_the_distributions_with_podman() {
+    assert_podman();
+    let scratch = Scratch::new("local");
+    let release = package(&scratch.path("out"));
+    let result = xtask(&["artifact-check", "--dir", utf8(&release.dir)]);
+    let checks: Vec<String> = CHECKS.iter().map(|check| (*check).to_owned()).collect();
+    let stdout = assert_checks_passed(&result, &scratch, &checks);
+    for name in distribution_checks() {
+        assert!(
+            stdout.contains(&format!(
+                "skip {name}: {LOCAL} links the C library of the machine that built it\n"
+            )),
+            "{stdout}"
+        );
+    }
 }

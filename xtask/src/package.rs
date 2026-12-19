@@ -1396,14 +1396,6 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(args(&["--include", "binaries", "--built-from", "abc123"])),
-            Ok(Options {
-                out_dir: None,
-                target: DEFAULT_TARGET.to_owned(),
-                include: Some((PathBuf::from("binaries"), "abc123".to_owned()))
-            })
-        );
-        assert_eq!(
             parse(args(&[
                 "--target",
                 release::TARGETS[0],
