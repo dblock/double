@@ -1,0 +1,8 @@
+[package]
+name = "other-target-dependency"
+version = "0.1.0"
+description = "A crate used only on FreeBSD, which the release targets exclude"
+edition = "2024"
+license = "MIT"
+repository = "https://example.com/other-target-dependency"
+publish = false
