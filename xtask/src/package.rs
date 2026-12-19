@@ -1170,6 +1170,8 @@ mod tests {
         fs::create_dir(&outside).expect("a directory outside");
         let target = outside.join("kept");
         fs::write(&target, "kept").expect("a file outside");
+        // Creating a symbolic link on Windows needs a privilege that a test can't assume.
+        #[cfg(unix)]
         let names = [names[0].clone(), SUMS.to_owned(), "outside".to_owned()];
         #[cfg(unix)]
         std::os::unix::fs::symlink(&target, scratch.0.join(SUMS)).expect("a link");

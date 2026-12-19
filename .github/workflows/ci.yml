@@ -223,6 +223,138 @@ jobs:
           CHECK: ${{ matrix.entry.command }}
         run: bash -euo pipefail -c "$CHECK"
 
+  windows:
+    name: windows (build, Clippy, and tests)
+    runs-on: windows-2025
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    defaults:
+      run:
+        # Git for Windows' Bash, which the runner image includes.
+        shell: bash
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The xtask tests build the portal, as the cargo xtask ci job does with the Node.js major
+      # version and the portal packages that xtask/ci/prepare.sh installs.
+      - name: Read the Node.js version that xtask/ci/prepare.sh installs
+        id: node
+        run: |
+          major=$(sed -n 's/^NODE_MAJOR=//p' xtask/ci/prepare.sh)
+          if [[ $(grep -c '^NODE_MAJOR=' xtask/ci/prepare.sh) != 1 || ! $major =~ ^[0-9]+$ ]]; then
+            echo "Can't read NODE_MAJOR from xtask/ci/prepare.sh." >&2
+            exit 1
+          fi
+          echo "major=$major" >> "$GITHUB_OUTPUT"
+
+      - name: Install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ steps.node.outputs.major }}
+
+      - name: Install the portal's locked packages
+        run: bash xtask/ci/prepare.sh portal-packages
+
+      # Installs the cargo-deny version pinned in xtask/ci/prepare.sh, using its published
+      # lockfile.
+      - name: Install cargo-deny and its advisory database
+        run: |
+          cargo install --locked --version "$(sed -n 's/^CARGO_DENY_VERSION=//p' xtask/ci/prepare.sh)" cargo-deny
+          cargo deny fetch db
+
+      # The deny tests vendor every locked crate offline, including crates of other targets, as
+      # xtask/ci/prepare.sh fetches them on Linux.
+      - name: Fetch the locked dependencies
+        run: cargo fetch --locked
+
+      # On Windows, the guide check runs its commands in the bash.exe that WSL provides, which
+      # Windows finds before any bash on PATH, and the runner image has no WSL distribution.
+      - name: Install a WSL distribution for the guide check
+        uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Debian-13
+
+      # Windows Firewall blocks every outbound connection except those of the runner and the
+      # agents that keep the hosted machine in touch with GitHub and Azure, and those of the DNS
+      # Client service, which resolves names for every program. It doesn't filter loopback, and
+      # outbound allow rules that the runner image already has stay in effect. Get-Process can
+      # report a short path, such as RUNNER~1, which the firewall refuses, so each path is
+      # expanded first. The probe fails the job unless a documentation address and a real GitHub
+      # address are refused and a loopback connection works, as the cargo xtask ci job checks.
+      # Windows also records each blocked connection, which the step after the tests reads.
+      - name: Block outbound traffic
+        shell: pwsh
+        run: |
+          $github = ([Net.Dns]::GetHostAddresses("github.com") | Where-Object AddressFamily -eq InterNetwork)[0]
+          auditpol /set /subcategory:"Filtering Platform Connection" /failure:enable | Out-Null
+          $agents = "Runner.Listener", "Runner.Worker", "hosted-compute-agent", "provjobd*", "WaAppAgent", "WindowsAzureGuestAgent"
+          $paths = (Get-Process -Name $agents).Path | ForEach-Object { (Get-Item -LiteralPath $_).FullName }
+          foreach ($path in $paths | Sort-Object -Unique) {
+            New-NetFirewallRule -DisplayName "Allow $path" -Direction Outbound -Action Allow -Program $path | Out-Null
+            "Allowed $path"
+          }
+          New-NetFirewallRule -DisplayName "Allow DNS lookups" -Direction Outbound -Action Allow -Protocol UDP -RemotePort 53 -Service Dnscache | Out-Null
+          Set-NetFirewallProfile -All -Enabled True -DefaultOutboundAction Block
+          function Connect-Probe($address, $port) {
+            $client = [Net.Sockets.TcpClient]::new()
+            try { $client.Connect($address, $port); "Connected" }
+            catch [Net.Sockets.SocketException] { $_.Exception.SocketErrorCode.ToString() }
+            finally { $client.Dispose() }
+          }
+          $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          $probes = [ordered]@{
+            "192.0.2.1:80" = Connect-Probe "192.0.2.1" 80
+            "github.com ($github):443" = Connect-Probe $github 443
+            "loopback:$($listener.LocalEndpoint.Port)" = Connect-Probe ([Net.IPAddress]::Loopback) $listener.LocalEndpoint.Port
+          }
+          $listener.Stop()
+          $probes.GetEnumerator() | ForEach-Object { "$($_.Key): $($_.Value)" }
+          if (@($probes.Values)[0] -ne "AccessDenied" -or @($probes.Values)[1] -ne "AccessDenied" -or @($probes.Values)[2] -ne "Connected") {
+            throw "Isolation check failed: outbound connections must be refused and loopback must connect."
+          }
+          "Isolation check passed."
+          (Get-Date).ToUniversalTime().ToString("o") | Set-Content "$env:RUNNER_TEMP\blocked-since"
+
+      # The runner image includes rustup, which installed the toolchain in rust-toolchain.toml
+      # in an earlier step. Clippy also checks the code that only Windows builds.
+      - name: Build the workspace, run the tests, and run Clippy
+        env:
+          CARGO_NET_OFFLINE: true
+        run: cargo xtask ci --steps build,test,clippy
+
+      # Lists the outbound connections that the block refused since it started, by program and
+      # address, and fails if Cargo, rustc, Git, Node.js, or a program built under target made
+      # one. The probe's own attempts come from pwsh, and the rest come from Windows services.
+      - name: List the blocked connections
+        if: always()
+        shell: pwsh
+        run: |
+          $since = [datetime](Get-Content "$env:RUNNER_TEMP\blocked-since" -ErrorAction Stop)
+          $blocked = @(Get-WinEvent -FilterHashtable @{ LogName = "Security"; Id = 5157; StartTime = $since } -ErrorAction SilentlyContinue | ForEach-Object {
+            $data = @{}
+            foreach ($field in ([xml]$_.ToXml()).Event.EventData.Data) { $data[$field.Name] = $field.'#text' }
+            if ($data.Direction -match "14593") { [pscustomobject]@{ Application = $data.Application; Destination = "$($data.DestAddress):$($data.DestPort)" } }
+          })
+          "Blocked outbound connections: $($blocked.Count)"
+          $blocked | Group-Object { "$(Split-Path -Leaf $_.Application) -> $($_.Destination)" } | Sort-Object Count -Descending |
+            ForEach-Object { "  $($_.Count) $($_.Name)" }
+          $tests = @($blocked | Where-Object { $_.Application -match '\\(cargo|rustc|git|node)\.exe$' -or $_.Application -match '\\target\\' })
+          if ($tests.Count -gt 0) {
+            $tests | ForEach-Object { "  $($_.Application) -> $($_.Destination)" }
+            throw "A build or test program tried to connect outside the machine."
+          }
+
+      # The post steps of the actions above run after this one.
+      - name: Allow outbound traffic again
+        if: always()
+        shell: pwsh
+        run: Set-NetFirewallProfile -All -DefaultOutboundAction Allow
+
   portal-browser-tests:
     name: Check the built portal pages
     runs-on: ubuntu-24.04

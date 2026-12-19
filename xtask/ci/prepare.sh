@@ -5,21 +5,26 @@
 #   system  Installs the system packages. Runs as root.
 #   tools   Installs rustup, the toolchain in rust-toolchain.toml, and cargo-deny, then fetches
 #           the advisory database and the locked dependencies. Runs from the repository root.
+#   portal-packages
+#           Installs the portal's locked packages. The tools step runs it too. The CI
+#           workflow's windows job runs it alone, with the Node.js major version NODE_MAJOR.
 #
-# Set PORTAL=false to skip Node.js and the portal's packages.
+# Set PORTAL=false to skip Node.js and the portal's packages in the system and tools steps. The
+# portal-packages step always installs the packages.
 set -euo pipefail
 
 RUSTUP_VERSION=1.29.3
 RUSTUP_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
 CARGO_DENY_VERSION=0.22.3
 CARGO_DENY_SHA256=f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+NODE_MAJOR=24
 
 portal=${PORTAL:-true}
 
 system() {
   local packages=(ca-certificates curl gcc git glibc-devel gzip shadow-utils tar util-linux-script)
   if [[ $portal == true ]]; then
-    packages+=(nodejs24 nodejs24-npm)
+    packages+=("nodejs$NODE_MAJOR" "nodejs$NODE_MAJOR-npm")
   fi
   tdnf install -y "${packages[@]}"
   tdnf clean all
@@ -72,8 +77,12 @@ tools() {
   retry cargo deny fetch db
   cargo fetch --locked
   if [[ $portal == true ]]; then
-    npm ci --prefix portal --ignore-scripts --no-audit --no-fund --no-update-notifier
+    portal_packages
   fi
+}
+
+portal_packages() {
+  npm ci --prefix portal --ignore-scripts --no-audit --no-fund --no-update-notifier
 }
 
 # xtask/tests/prepare_script.rs sources the script to test its functions, so the steps run
@@ -82,14 +91,15 @@ if [[ ${BASH_SOURCE[0]:-$0} != "$0" ]]; then
   return 0
 fi
 if [[ $# == 0 ]]; then
-  echo "Usage: prepare.sh system|tools..." >&2
+  echo "Usage: prepare.sh system|tools|portal-packages..." >&2
   exit 2
 fi
 for step in "$@"; do
   case $step in
     system | tools) "$step" ;;
+    portal-packages) portal_packages ;;
     *)
-      echo "Unknown step $step. Use system or tools." >&2
+      echo "Unknown step $step. Use system, tools, or portal-packages." >&2
       exit 2
       ;;
   esac

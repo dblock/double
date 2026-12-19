@@ -10,6 +10,12 @@
 //! Every Bash process starts with a cleared environment that holds only `PATH`,
 //! `HOME`, `CARGO_HOME`, and the test's own variables, so no startup file such
 //! as `BASH_ENV` runs. Paths reach Bash as arguments, never as code.
+//!
+//! The script prepares Azure Linux containers, and the windows CI job runs its portal-packages
+//! step. The tests build only on Unix, because they run
+//! stand-in scripts with Unix execute permissions.
+
+#![cfg(unix)]
 
 use std::fs;
 use std::io::ErrorKind;
@@ -286,6 +292,56 @@ fn the_system_step_runs_from_standard_input() {
     assert_eq!(calls[1], "clean all");
 }
 
+/// The system step installs the Node.js packages of `NODE_MAJOR`, a number, which the CI
+/// workflow's windows job also reads.
+#[test]
+fn the_system_step_installs_the_node_major_version() {
+    let scratch = Scratch::new("node");
+    scratch.stand_in("tdnf", "echo \"$*\" >> \"$SCRATCH/tdnf-calls\"");
+    let output = source(
+        &scratch,
+        "[[ $NODE_MAJOR =~ ^[0-9]+$ ]]\nportal=true\nNODE_MAJOR=99\nsystem",
+        &[],
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let calls = scratch.lines("tdnf-calls");
+    assert!(calls[0].ends_with(" nodejs99 nodejs99-npm"), "{calls:?}");
+}
+
+/// The windows CI job installs the portal's packages with this step alone.
+#[test]
+fn the_portal_packages_step_installs_the_locked_packages_without_scripts() {
+    let scratch = Scratch::new("portal-packages");
+    scratch.stand_in("npm", "echo \"$*\" >> \"$SCRATCH/npm-calls\"");
+    let output = bash(&scratch)
+        .args([SCRIPT, "portal-packages"])
+        .output()
+        .expect("bash runs");
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(
+        scratch.lines("npm-calls"),
+        ["ci --prefix portal --ignore-scripts --no-audit --no-fund --no-update-notifier"]
+    );
+}
+
+/// The tools step installs the portal's packages once, unless `PORTAL` is `false`.
+#[test]
+fn tools_installs_the_portal_packages_unless_the_portal_is_off() {
+    for (portal, calls) in [("true", 1), ("false", 0)] {
+        let scratch = Scratch::new(&format!("tools-portal-{portal}"));
+        stand_in_tools(&scratch, 0);
+        scratch.stand_in("npm", "echo \"$*\" >> \"$SCRATCH/npm-calls\"");
+        let output = bash(&scratch)
+            .args([SCRIPT, "tools"])
+            .env("PORTAL", portal)
+            .output()
+            .expect("bash runs");
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let npm = scratch.lines("npm-calls");
+        assert_eq!(npm.len(), calls, "PORTAL={portal}: {npm:?}");
+    }
+}
+
 #[test]
 fn without_a_step_the_script_prints_its_usage() {
     let scratch = Scratch::new("usage");
@@ -302,7 +358,7 @@ fn without_a_step_the_script_prints_its_usage() {
         let stderr = text(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{stderr}");
         assert!(
-            stderr.contains("Usage: prepare.sh system|tools..."),
+            stderr.contains("Usage: prepare.sh system|tools|portal-packages..."),
             "{stderr}"
         );
     }
