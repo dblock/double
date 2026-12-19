@@ -1027,6 +1027,7 @@ mod tests {
                 "azure-double-1.2.3-x86_64-unknown-linux-gnu-install.sh",
                 "azure-double-1.2.3-x86_64-unknown-linux-gnu.tar.gz",
                 "azure-double-1.2.3-aarch64-apple-darwin.tar.gz",
+                "azure-double-1.2.3-x86_64-pc-windows-msvc.zip",
             ]
         );
         assert_eq!(release.installer(), names[0]);
@@ -1077,6 +1078,27 @@ mod tests {
             )
         );
         fs::remove_file(scratch.0.join(&old)).expect("the archive is removed");
+
+        let windows = package::archive_name("1.2.3", "x86_64-pc-windows-msvc");
+        let windows_notices = scratch.write(&windows, &archive("x86_64-pc-windows-msvc", b"other"));
+        fs::write(scratch.0.join(SUMS), base.clone() + &windows_notices).expect("the sums");
+        assert_eq!(
+            scratch.error(),
+            format!("{windows} ships another LICENSE or THIRD-PARTY-NOTICES.txt than {linux}.")
+        );
+        let mut arm = test_executable("x86_64-pc-windows-msvc");
+        arm[0x84..0x86].copy_from_slice(&0xaa64_u16.to_le_bytes());
+        let arm = test_archive("1.2.3", "x86_64-pc-windows-msvc", &arm, b"license", b"n");
+        let arm_line = scratch.write(&windows, &arm);
+        fs::write(scratch.0.join(SUMS), base.clone() + &arm_line).expect("the sums");
+        assert_eq!(
+            scratch.error(),
+            format!("{windows} holds no executable for x86_64-pc-windows-msvc.")
+        );
+        let windows_line = scratch.write(&windows, &archive("x86_64-pc-windows-msvc", b"n"));
+        fs::write(scratch.0.join(SUMS), base.clone() + &windows_line).expect("the sums");
+        read_release(&scratch.0, "1.2.3".to_owned()).expect("the Linux and Windows release");
+        fs::remove_file(scratch.0.join(&windows)).expect("the archive is removed");
 
         fs::write(
             scratch.0.join(SUMS),
