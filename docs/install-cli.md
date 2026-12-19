@@ -67,6 +67,26 @@ azure-double 0.1.0
 
 To run it by name, copy `bin/azure-double` into a directory on your `PATH`. [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check) checks the files in the macOS archive but doesn't run its executable.
 
+## Run the CLI on Windows
+
+On an x86-64 Windows machine, run `cargo xtask package --target x86_64-pc-windows-msvc` from the repository root. It writes `azure-double-<version>-x86_64-pc-windows-msvc.zip`, which holds the same files as the Linux archive with the executable built for Windows, and a separate `SHA256SUMS` file that lists it, to `target\package`, as [Development tasks](xtask.md#cargo-xtask-package) describes. The executable isn't signed with an [Authenticode](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/authenticode) certificate. Check that the archive matches the `SHA256SUMS` built with it; this check doesn't verify a publisher signature. In [PowerShell](https://learn.microsoft.com/en-us/powershell/scripting/overview), from the folder that holds both files, check the archive against `SHA256SUMS`, unpack it into the `azure-double` folder in your home folder, and run `azure-double.exe` from there. Replace `0.1.0` in the commands below with the version you built:
+
+```powershell
+& {
+    $ErrorActionPreference = "Stop"
+    $name = "azure-double-0.1.0-x86_64-pc-windows-msvc.zip"
+    $rows = @(Get-Content SHA256SUMS | Where-Object { $_ -cmatch '^[0-9a-f]{64}  (.+)$' -and $Matches[1] -ceq $name })
+    if ($rows.Count -ne 1) { throw "SHA256SUMS doesn't list $name exactly once." }
+    $listed = $rows[0].Substring(0, 64)
+    if ((Get-FileHash -Algorithm SHA256 $name).Hash -ne $listed) { throw "$name doesn't match SHA256SUMS." }
+    Expand-Archive $name -DestinationPath "$HOME\azure-double" -Force
+    & "$HOME\azure-double\azure-double-0.1.0-x86_64-pc-windows-msvc\bin\azure-double.exe" --version
+    if ($LASTEXITCODE -ne 0) { throw "azure-double.exe exited with $LASTEXITCODE." }
+}
+```
+
+[`Get-FileHash`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/get-filehash) prints uppercase hexadecimal, and PowerShell's `-ne` ignores case. The commands run as one block, which stops when a check fails or `azure-double.exe` exits with an error. When the archive is damaged or isn't the one that `SHA256SUMS` lists, the block stops with `doesn't match SHA256SUMS`, or `SHA256SUMS doesn't list` when its list has no line for exactly that file name, such as when the two files are of different versions, before anything is unpacked: delete both files and build them again with `cargo xtask package --target x86_64-pc-windows-msvc`. [`Expand-Archive`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.archive/expand-archive) unpacks the archive there, outside the folder that `cargo xtask package` writes, into a folder named like the archive, and `-Force` replaces the files of an earlier unpacking. The `--version` command prints `azure-double 0.1.0`. To run it by name, add the `bin` folder to your `PATH`. The archive holds the same `LICENSE` and `THIRD-PARTY-NOTICES.txt` under `share\doc\azure-double`. The `windows` job in [continuous integration](../CONTRIBUTING.md#continuous-integration) builds the archive and runs these checks on each pull request.
+
 ## Build the CLI
 
 The [Rust workspace](../CONTRIBUTING.md#build-and-check-the-rust-workspace) builds the executable. From the repository root:

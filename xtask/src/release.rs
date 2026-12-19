@@ -5,8 +5,17 @@
 /// The packages whose executables a release ships.
 pub const PACKAGES: [&str; 1] = ["azure-double"];
 
-/// The targets a release builds the executables for. The first one also gets the installer.
-pub const TARGETS: [&str; 2] = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"];
+/// The targets that `cargo xtask package` builds executables for and the notices cover. The
+/// first one also gets the installer. [`INCLUDED`] names the archives a release takes.
+pub const TARGETS: [&str; 3] = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+];
+
+/// The targets whose archives `cargo xtask package --include` adds to the Linux build. The
+/// release workflow builds each on a runner of its target.
+pub const INCLUDED: [&str; 1] = ["aarch64-apple-darwin"];
 
 /// Whether `text` is a release version: three numbers separated by dots, such as `1.2.3`, each
 /// without a leading zero unless it is `0`.

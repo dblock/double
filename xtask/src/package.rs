@@ -7,13 +7,15 @@
 //! works where `tar` and `gzip` aren't installed.
 //!
 //! With `--target`, the task builds only the archive for another target in
-//! [`release::TARGETS`], on a machine of that target. `--include` adds those archives to the
-//! Linux build's output after checking them. `--built-from <commit>` checks that the working tree
-//! matches `HEAD`, and that `HEAD` differs from the commit that the caller says built those
-//! archives only in release version lines.
+//! [`release::TARGETS`], on a machine of that target. The Windows archive is a `zip` file with
+//! the same layout, whose executable is `bin/azure-double.exe`. `--include` adds the archives of
+//! the targets in [`release::INCLUDED`] to the Linux build's output after checking them.
+//! `--built-from <commit>` checks that the working tree matches `HEAD`, and that `HEAD` differs
+//! from the commit that the caller says built those archives only in release version lines.
 
 mod archive;
 mod built_from;
+mod zip;
 
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
@@ -99,13 +101,21 @@ pub fn installer_name(version: &str) -> String {
     format!("{}-install.sh", stem(version, TARGET))
 }
 
-/// The file name of the archive for `target`.
+/// Whether `target` is a Windows target, whose archive is a `zip` file.
+fn is_windows(target: &str) -> bool {
+    target.contains("-windows-")
+}
+
+/// The file name of the archive for `target`: a `zip` file for Windows, a `tar.gz` file
+/// otherwise.
 pub fn archive_name(version: &str, target: &str) -> String {
-    format!("{}.tar.gz", stem(version, target))
+    let extension = if is_windows(target) { "zip" } else { "tar.gz" };
+    format!("{}.{extension}", stem(version, target))
 }
 
 /// Whether `bytes` is an executable for `target`, by its format and the machine it names: a
-/// 64-bit Mach-O file for arm64 on macOS, or an ELF file for x86-64 otherwise.
+/// 64-bit Mach-O file for arm64 on macOS, a PE file for x86-64 on Windows, or an ELF file for
+/// x86-64 otherwise.
 fn is_executable_for(target: &str, bytes: &[u8]) -> bool {
     let u16_at = |at: usize| {
         bytes
@@ -119,6 +129,14 @@ fn is_executable_for(target: &str, bytes: &[u8]) -> bool {
     };
     if target.contains("-apple-") {
         u32_at(0) == Some(0xfeed_facf) && u32_at(4) == Some(0x0100_000c)
+    } else if is_windows(target) {
+        // The MS-DOS header holds the offset of the PE signature, which the COFF header's
+        // machine field follows.
+        let pe = u32_at(0x3c).and_then(|at| usize::try_from(at).ok());
+        bytes.starts_with(b"MZ")
+            && pe.is_some_and(|at| {
+                bytes.get(at..at + 4) == Some(b"PE\0\0") && u16_at(at + 4) == Some(0x8664)
+            })
     } else {
         bytes.starts_with(b"\x7fELF") && u16_at(18) == Some(0x3e)
     }
@@ -150,10 +168,14 @@ struct File {
 }
 
 /// The files an archive for `target` holds, in order.
-fn files(executable: Vec<u8>, license: Vec<u8>, notices: Vec<u8>) -> [File; 3] {
+fn files(target: &str, executable: Vec<u8>, license: Vec<u8>, notices: Vec<u8>) -> [File; 3] {
     [
         File {
-            path: "bin/azure-double",
+            path: if is_windows(target) {
+                "bin/azure-double.exe"
+            } else {
+                "bin/azure-double"
+            },
             mode: 0o755,
             bytes: executable,
         },
@@ -169,6 +191,9 @@ fn files(executable: Vec<u8>, license: Vec<u8>, notices: Vec<u8>) -> [File; 3] {
         },
     ]
 }
+
+/// An archive entry's path, its mode, and its tar type flag.
+type Shape = (String, u32, u8);
 
 /// What to build, where to write it, and the archives to add from another directory.
 #[derive(Debug, PartialEq, Eq)]
@@ -284,7 +309,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error
     let binary = build(&cargo(), &["--target", &target])?;
     let executable = fs::read(&binary)
         .map_err(|error| format!("could not read {}: {error}", binary.display()))?;
-    let files = files(executable, license, notices);
+    let files = files(&target, executable, license, notices);
     // Again, in case the build wrote into the output directory.
     others_in(&out_dir, &names)?;
 
@@ -293,10 +318,13 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error
     if target == TARGET {
         artifacts.push((installer_name(version), installer(version, &files)?));
     }
-    artifacts.push((
-        archive_name(version, &target),
-        archive(&stem(version, &target), &files)?,
-    ));
+    let stem = stem(version, &target);
+    let archive = if is_windows(&target) {
+        zip_archive(&stem, &files)?
+    } else {
+        archive(&stem, &files)?
+    };
+    artifacts.push((archive_name(version, &target), archive));
     artifacts.extend(included);
     let mut sums = String::new();
     for (name, bytes) in &artifacts {
@@ -343,16 +371,17 @@ fn others_in(dir: &Path, names: &[String]) -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// Reads the archive of each target other than [`TARGET`] from `dir`, and checks that it is
+/// Reads the archive of each target in [`release::INCLUDED`] from `dir`, and checks that it is
 /// this version's archive for its target and ships this build's `license` and `notices`. Any
-/// other `.tar.gz` file in `dir` fails, so an archive of another version can't go unnoticed.
+/// other `.tar.gz` or `.zip` file in `dir` fails, so an archive of another version can't go
+/// unnoticed.
 fn included(
     dir: &Path,
     version: &str,
     license: &[u8],
     notices: &[u8],
 ) -> Result<Vec<Artifact>, Box<dyn Error>> {
-    let others = &release::TARGETS[1..];
+    let others = &release::INCLUDED;
     let names: Vec<String> = others
         .iter()
         .map(|target| archive_name(version, target))
@@ -361,7 +390,8 @@ fn included(
         fs::read_dir(dir).map_err(|error| format!("could not read {}: {error}", dir.display()))?;
     for entry in listing {
         let name = entry?.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".tar.gz") && !names.contains(&name) {
+        let archive = [".tar.gz", ".zip"].iter().any(|end| name.ends_with(end));
+        if archive && !names.contains(&name) {
             return Err(format!(
                 "{} holds {name}, which is not the archive of {PACKAGE} {version} for {}.",
                 dir.display(),
@@ -399,40 +429,60 @@ pub struct Docs {
 ///
 /// # Errors
 ///
-/// Returns an error naming the file when it isn't a `tar.gz` archive, its entries differ, or
-/// its executable isn't one for `target`.
+/// Returns an error naming the file when it isn't a `tar.gz` archive, or a `zip` archive for
+/// Windows, its entries differ, or its executable isn't one for `target`.
 pub fn check_archive(
     name: &str,
     bytes: &[u8],
     version: &str,
     target: &str,
 ) -> Result<Docs, Box<dyn Error>> {
-    let entries = archive::entries(bytes)
-        .map_err(|error| format!("{name} is not a tar.gz archive: {error}"))?;
     let stem = stem(version, target);
-    let expected = files(Vec::new(), Vec::new(), Vec::new());
-    let expected: Vec<(String, u32, u8)> = directories(&stem, &expected)
-        .into_iter()
-        .map(|directory| (directory, 0o755, b'5'))
-        .chain(
-            expected
-                .iter()
-                .map(|file| (format!("{stem}/{}", file.path), file.mode, b'0')),
-        )
-        .collect();
-    let found: Vec<(String, u32, u8)> = entries
+    let expected = files(target, Vec::new(), Vec::new(), Vec::new());
+    let directories = directories(&stem, &expected);
+    let paths = directories
         .iter()
-        .map(|entry| (entry.path.clone(), entry.mode, entry.kind))
-        .collect();
-    if found != expected {
-        let paths: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+        .cloned()
+        .chain(expected.iter().map(|file| format!("{stem}/{}", file.path)));
+    // Each entry as its path, its mode and type in a tar archive, and its bytes. A zip entry
+    // has no mode, and its path tells a directory from a file.
+    let (found, expected): (Vec<(Shape, Vec<u8>)>, Vec<Shape>) = if is_windows(target) {
+        let entries =
+            zip::entries(bytes).map_err(|error| format!("{name} is not a zip archive: {error}"))?;
+        let found = entries
+            .into_iter()
+            .map(|entry| ((entry.path, 0, 0), entry.data))
+            .collect();
+        (found, paths.map(|path| (path, 0, 0)).collect())
+    } else {
+        let entries = archive::entries(bytes)
+            .map_err(|error| format!("{name} is not a tar.gz archive: {error}"))?;
+        let found = entries
+            .into_iter()
+            .map(|entry| ((entry.path, entry.mode, entry.kind), entry.data))
+            .collect();
+        let kinds = directories
+            .iter()
+            .map(|_| (0o755, b'5'))
+            .chain(expected.iter().map(|file| (file.mode, b'0')));
+        let expected = paths
+            .zip(kinds)
+            .map(|(path, (mode, kind))| (path, mode, kind))
+            .collect();
+        (found, expected)
+    };
+    let directory_holds_data = found
+        .iter()
+        .any(|((path, ..), data)| path.ends_with('/') && !data.is_empty());
+    if !found.iter().map(|(shape, _)| shape).eq(&expected) || directory_holds_data {
+        let paths: Vec<&str> = found.iter().map(|((path, ..), _)| path.as_str()).collect();
         return Err(format!(
             "{name} does not hold the files of {PACKAGE} {version} for {target}: it holds {}.",
             paths.join(", ")
         )
         .into());
     }
-    let data = |index: usize| entries[expected.len() - 3 + index].data.clone();
+    let data = |index: usize| found[expected.len() - 3 + index].1.clone();
     if !is_executable_for(target, &data(0)) {
         return Err(format!("{name} holds no executable for {target}.").into());
     }
@@ -638,6 +688,22 @@ fn archive(stem: &str, files: &[File]) -> Result<Vec<u8>, Box<dyn Error>> {
     Ok(gzip.finish()?)
 }
 
+/// The Windows archive: the same directory and files as [`archive()`] writes, as a `zip` file.
+fn zip_archive(stem: &str, files: &[File]) -> Result<Vec<u8>, Box<dyn Error>> {
+    let entries: Vec<zip::Entry> = directories(stem, files)
+        .into_iter()
+        .map(|path| zip::Entry {
+            path,
+            data: Vec::new(),
+        })
+        .chain(files.iter().map(|file| zip::Entry {
+            path: format!("{stem}/{}", file.path),
+            data: file.bytes.clone(),
+        }))
+        .collect();
+    zip::write(&entries)
+}
+
 /// Appends one ustar entry owned by root, splitting a long path into the prefix and name fields.
 fn append(
     tar: &mut Vec<u8>,
@@ -694,8 +760,19 @@ pub(crate) fn test_archive(
     license: &[u8],
     notices: &[u8],
 ) -> Vec<u8> {
-    let files = files(executable.to_vec(), license.to_vec(), notices.to_vec());
-    archive(&stem(version, target), &files).expect("the archive is written")
+    let files = files(
+        target,
+        executable.to_vec(),
+        license.to_vec(),
+        notices.to_vec(),
+    );
+    let stem = stem(version, target);
+    if is_windows(target) {
+        zip_archive(&stem, &files)
+    } else {
+        archive(&stem, &files)
+    }
+    .expect("the archive is written")
 }
 
 /// The headers of an executable for `target`, as [`is_executable_for`] reads them.
@@ -705,6 +782,11 @@ pub(crate) fn test_executable(target: &str) -> Vec<u8> {
     if target.contains("-apple-") {
         bytes[..4].copy_from_slice(&0xfeed_facf_u32.to_le_bytes());
         bytes[4..8].copy_from_slice(&0x0100_000c_u32.to_le_bytes());
+    } else if is_windows(target) {
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&0x8664_u16.to_le_bytes());
     } else {
         bytes[..4].copy_from_slice(b"\x7fELF");
         bytes[18..20].copy_from_slice(&0x3e_u16.to_le_bytes());
@@ -908,8 +990,8 @@ mod tests {
         assert_eq!(
             parse(args(&["--target", "riscv64gc-unknown-linux-gnu"])),
             Err(
-                "--target must be one of x86_64-unknown-linux-gnu, aarch64-apple-darwin, not \
-                 riscv64gc-unknown-linux-gnu."
+                "--target must be one of x86_64-unknown-linux-gnu, aarch64-apple-darwin, \
+                 x86_64-pc-windows-msvc, not riscv64gc-unknown-linux-gnu."
                     .to_owned()
             )
         );
@@ -1011,6 +1093,351 @@ mod tests {
         );
         assert!(
             error(b"not gzip", "1.2.3", mac).starts_with("file.tar.gz is not a tar.gz archive: "),
+        );
+    }
+
+    const WINDOWS: &str = "x86_64-pc-windows-msvc";
+
+    fn windows_zip(executable: &[u8]) -> Vec<u8> {
+        test_archive("1.2.3", WINDOWS, executable, b"license", b"notices")
+    }
+
+    fn zip_error(bytes: &[u8]) -> String {
+        check_archive("file.zip", bytes, "1.2.3", WINDOWS)
+            .err()
+            .expect("the archive is refused")
+            .to_string()
+    }
+
+    #[test]
+    fn the_windows_archive_is_a_zip_file_with_the_same_layout() {
+        assert_eq!(
+            archive_name("1.2.3", WINDOWS),
+            "azure-double-1.2.3-x86_64-pc-windows-msvc.zip"
+        );
+        let bytes = windows_zip(&test_executable(WINDOWS));
+        assert_eq!(
+            bytes,
+            windows_zip(&test_executable(WINDOWS)),
+            "the bytes repeat"
+        );
+        let entries = zip::entries(&bytes).expect("the entries");
+        let stem = "azure-double-1.2.3-x86_64-pc-windows-msvc";
+        let paths: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                format!("{stem}/"),
+                format!("{stem}/bin/"),
+                format!("{stem}/share/"),
+                format!("{stem}/share/doc/"),
+                format!("{stem}/share/doc/azure-double/"),
+                format!("{stem}/bin/azure-double.exe"),
+                format!("{stem}/share/doc/azure-double/LICENSE"),
+                format!("{stem}/share/doc/azure-double/THIRD-PARTY-NOTICES.txt"),
+            ]
+        );
+        assert_eq!(entries[5].data, test_executable(WINDOWS));
+        // Every local header is dated 1980-01-01 00:00, and the files are deflated.
+        let mut at = 0;
+        for entry in &entries {
+            assert_eq!(&bytes[at..at + 4], b"PK\x03\x04");
+            assert_eq!(&bytes[at + 10..at + 14], &[0, 0, 0x21, 0], "{}", entry.path);
+            let method = if entry.path.ends_with('/') { 0 } else { 8 };
+            assert_eq!(bytes[at + 8], method, "{}", entry.path);
+            let compressed = u32::from_le_bytes(bytes[at + 18..at + 22].try_into().expect("4"));
+            at += 30 + entry.path.len() + usize::try_from(compressed).expect("a size");
+        }
+    }
+
+    #[test]
+    fn check_archive_rejects_a_windows_executable_for_another_machine_or_format() {
+        let mut arm = test_executable(WINDOWS);
+        arm[0x84..0x86].copy_from_slice(&0xaa64_u16.to_le_bytes());
+        let mut no_signature = test_executable(WINDOWS);
+        no_signature[0x80..0x84].copy_from_slice(b"NE\0\0");
+        let mut far_signature = test_executable(WINDOWS);
+        far_signature[0x3c..0x40].copy_from_slice(&0xffff_u32.to_le_bytes());
+        let mut no_mz = test_executable(WINDOWS);
+        no_mz[..2].copy_from_slice(b"ZM");
+        for executable in [
+            arm,
+            no_signature,
+            far_signature,
+            no_mz,
+            test_executable(TARGET),
+            test_executable("aarch64-apple-darwin"),
+        ] {
+            assert_eq!(
+                zip_error(&windows_zip(&executable)),
+                "file.zip holds no executable for x86_64-pc-windows-msvc."
+            );
+        }
+        let pe = windows_zip(&test_executable(WINDOWS));
+        for target in [TARGET, "aarch64-apple-darwin"] {
+            let error = check_archive("file.tar.gz", &pe, "1.2.3", target)
+                .err()
+                .expect("a zip file is not a tar.gz archive")
+                .to_string();
+            assert!(
+                error.starts_with("file.tar.gz is not a tar.gz archive: "),
+                "{error}"
+            );
+        }
+        let mac = "aarch64-apple-darwin";
+        let tar = test_archive("1.2.3", mac, &test_executable(WINDOWS), b"l", b"n");
+        assert_eq!(
+            check_archive("file.tar.gz", &tar, "1.2.3", mac)
+                .err()
+                .expect("a PE file is not a Mach-O file")
+                .to_string(),
+            "file.tar.gz holds no executable for aarch64-apple-darwin."
+        );
+    }
+
+    #[test]
+    fn check_archive_rejects_a_zip_of_another_version_or_layout() {
+        let bytes = windows_zip(&test_executable(WINDOWS));
+        let other_version = check_archive("file.zip", &bytes, "1.2.4", WINDOWS)
+            .err()
+            .expect("another version is refused")
+            .to_string();
+        assert!(
+            other_version.starts_with(
+                "file.zip does not hold the files of azure-double 1.2.4 for \
+                 x86_64-pc-windows-msvc: it holds azure-double-1.2.3-x86_64-pc-windows-msvc/, "
+            ),
+            "{other_version}"
+        );
+        let stem = "azure-double-1.2.3-x86_64-pc-windows-msvc";
+        let mut entries = zip::entries(&bytes).expect("the entries");
+        entries[5].path = format!("{stem}/bin/azure-double");
+        let unix_name = zip::write(&entries).expect("the archive");
+        assert!(
+            zip_error(&unix_name).ends_with(&format!(
+                "{stem}/bin/azure-double, {stem}/share/doc/azure-double/LICENSE, \
+                 {stem}/share/doc/azure-double/THIRD-PARTY-NOTICES.txt."
+            )),
+            "an executable without .exe"
+        );
+        let mut entries = zip::entries(&bytes).expect("the entries");
+        entries[1].data = b"data".to_vec();
+        let directory_with_data = zip::write(&entries).expect("the archive");
+        assert!(
+            zip_error(&directory_with_data).starts_with("file.zip does not hold the files"),
+            "a directory that holds data"
+        );
+        assert!(zip_error(b"not a zip").starts_with("file.zip is not a zip archive: "));
+    }
+
+    #[test]
+    fn a_damaged_zip_is_refused() {
+        let bytes = windows_zip(&test_executable(WINDOWS));
+        let end = bytes.len() - 22;
+        let mut appended = bytes.clone();
+        appended.extend_from_slice(b"junk");
+        let mut prepended = b"junk".to_vec();
+        prepended.extend_from_slice(&bytes);
+        let mut comment = bytes.clone();
+        comment[end + 20] = 4;
+        comment.extend_from_slice(b"note");
+        // The first file's data starts after the five directories' local headers.
+        let stem = "azure-double-1.2.3-x86_64-pc-windows-msvc";
+        let data = zip::entries(&bytes)
+            .expect("the entries")
+            .iter()
+            .take(5)
+            .map(|entry| 30 + entry.path.len())
+            .sum::<usize>()
+            + 30
+            + format!("{stem}/bin/azure-double.exe").len();
+        let mut flipped = bytes.clone();
+        flipped[data] ^= 0x01;
+        let mut crc = bytes.clone();
+        crc[data - 30 - format!("{stem}/bin/azure-double.exe").len() + 14] ^= 0x01;
+        let mut renamed = bytes.clone();
+        let local_name = data - "azure-double.exe".len();
+        renamed[local_name] = b'b';
+        let mut encrypted = bytes.clone();
+        encrypted[6] = 1;
+        let cases = [
+            (
+                appended,
+                "the archive doesn't end with an end-of-central-directory record",
+            ),
+            (
+                prepended,
+                "the central directory doesn't end at the end-of-central-directory record",
+            ),
+            (
+                comment,
+                "the archive doesn't end with an end-of-central-directory record",
+            ),
+            (renamed, "the local header of"),
+            (crc, "the local header of"),
+            (encrypted, "the local header of"),
+        ];
+        for (bytes, expected) in cases {
+            let error = zip_error(&bytes);
+            assert!(
+                error.starts_with(&format!("file.zip is not a zip archive: {expected}")),
+                "{error}"
+            );
+        }
+        let error = zip_error(&flipped);
+        assert!(
+            error.starts_with("file.zip is not a zip archive: "),
+            "a changed byte of deflated data: {error}"
+        );
+    }
+
+    /// An archive of a directory `a/` and a file `a/b`, with the offsets of the file's local
+    /// header and of its central directory header.
+    fn two_entries() -> (Vec<u8>, usize, usize) {
+        let entry = |path: &str, data: &[u8]| zip::Entry {
+            path: path.to_owned(),
+            data: data.to_vec(),
+        };
+        let bytes = zip::write(&[entry("a/", b""), entry("a/b", b"hello hello hello")])
+            .expect("the archive");
+        let central = bytes.len() - 22 - (46 + 3);
+        (bytes, 30 + 2, central)
+    }
+
+    #[test]
+    fn the_zip_reader_checks_each_entry_against_its_header() {
+        let (bytes, file, central) = two_entries();
+        let entry = |path: &str, data: &[u8]| zip::Entry {
+            path: path.to_owned(),
+            data: data.to_vec(),
+        };
+        assert_eq!(
+            zip::entries(&bytes).expect("the entries"),
+            [entry("a/", b""), entry("a/b", b"hello hello hello")]
+        );
+        // Set the general purpose flags in both headers of the file, as encryption does.
+        let mut encrypted = bytes.clone();
+        encrypted[file + 6] = 1;
+        encrypted[central + 8] = 1;
+        assert_eq!(
+            zip::entries(&encrypted)
+                .expect_err("encryption is refused")
+                .to_string(),
+            "a/b has general purpose flags 0x0001, such as encryption or a data descriptor"
+        );
+        // Record a larger size, then a smaller one, in both headers.
+        let mut larger = bytes.clone();
+        larger[file + 22] = 18;
+        larger[central + 24] = 18;
+        let error = zip::entries(&larger)
+            .expect_err("the larger size is refused")
+            .to_string();
+        assert!(
+            error.starts_with("a/b holds 17 bytes with CRC-32 ")
+                && error.contains("but its header records 18 bytes with CRC-32 "),
+            "{error}"
+        );
+        let mut smaller = bytes.clone();
+        smaller[file + 22] = 16;
+        smaller[central + 24] = 16;
+        assert_eq!(
+            zip::entries(&smaller)
+                .expect_err("the smaller size is refused")
+                .to_string(),
+            "a/b inflates to more than the 16 bytes its header records"
+        );
+        // Record another CRC-32 in both headers, with the size and data unchanged.
+        let mut crc = bytes.clone();
+        crc[file + 14] ^= 1;
+        crc[central + 16] ^= 1;
+        let error = zip::entries(&crc)
+            .expect_err("the CRC-32 is refused")
+            .to_string();
+        assert!(
+            error.starts_with("a/b holds 17 bytes with CRC-32 ")
+                && error.contains("but its header records 17 bytes with CRC-32 "),
+            "{error}"
+        );
+        // Set both headers to an unsupported compression method.
+        let mut method = bytes.clone();
+        method[file + 8] = 12;
+        method[central + 10] = 12;
+        assert_eq!(
+            zip::entries(&method)
+                .expect_err("another method is refused")
+                .to_string(),
+            "a/b uses compression method 12, not stored or deflate"
+        );
+    }
+
+    #[test]
+    fn the_zip_reader_checks_each_entry_kind_and_disk() {
+        let (bytes, file, central) = two_entries();
+        // Mark the file a directory in its MS-DOS attributes.
+        let mut directory = bytes.clone();
+        directory[central + 38] = 0x10;
+        assert_eq!(
+            zip::entries(&directory)
+                .expect_err("a file marked a directory is refused")
+                .to_string(),
+            "a/b has external attributes 0x00000010, which don't make it a regular file"
+        );
+        // Mark the file a volume label in its MS-DOS attributes.
+        let mut label = bytes.clone();
+        label[central + 38] = 0x08;
+        assert_eq!(
+            zip::entries(&label)
+                .expect_err("a volume label is refused")
+                .to_string(),
+            "a/b has external attributes 0x00000008, which don't make it a regular file"
+        );
+        // Record another starting disk for the file.
+        let mut disk = bytes.clone();
+        disk[central + 34] = 1;
+        assert_eq!(
+            zip::entries(&disk)
+                .expect_err("another disk is refused")
+                .to_string(),
+            "a/b starts on another disk"
+        );
+        // Record a size near 4 GiB; the reader reserves no more than the data fills.
+        let mut huge = bytes.clone();
+        huge[file + 22..file + 26].copy_from_slice(&u32::MAX.to_le_bytes());
+        huge[central + 24..central + 28].copy_from_slice(&u32::MAX.to_le_bytes());
+        let error = zip::entries(&huge)
+            .expect_err("the size is refused")
+            .to_string();
+        assert!(
+            error.starts_with("a/b holds 17 bytes with CRC-32 "),
+            "{error}"
+        );
+        // Make the file a Unix symbolic link, mode 0o120777.
+        let mut link = bytes.clone();
+        link[central + 5] = 3;
+        link[central + 38..central + 42].copy_from_slice(&(0o120_777_u32 << 16).to_le_bytes());
+        assert_eq!(
+            zip::entries(&link)
+                .expect_err("a symbolic link is refused")
+                .to_string(),
+            "a/b has external attributes 0xa1ff0000, which don't make it a regular file"
+        );
+        // A Unix regular file, as Info-ZIP writes on Linux, is a file.
+        let mut unix = bytes.clone();
+        unix[central + 5] = 3;
+        unix[central + 38..central + 42].copy_from_slice(&(0o100_644_u32 << 16).to_le_bytes());
+        assert_eq!(zip::entries(&unix).expect("a Unix file").len(), 2);
+        // Add a Unicode path extra field, which names the file c, to its central header.
+        let mut unicode = bytes.clone();
+        let field = [0x75, 0x70, 6, 0, 1, 0, 0, 0, 0, b'c'];
+        unicode.splice(central + 46 + 3..central + 46 + 3, field);
+        unicode[central + 30] = 10;
+        let end = unicode.len() - 22;
+        unicode[end + 12] += 10;
+        assert_eq!(
+            zip::entries(&unicode)
+                .expect_err("a Unicode path is refused")
+                .to_string(),
+            "a/b has a Unicode path extra field, which an extractor can use in place of its name"
         );
     }
 
@@ -1203,16 +1630,18 @@ mod tests {
                 .expect_err("the archives are refused")
                 .to_string()
         };
-        assert!(
-            error(b"n").starts_with("could not read "),
-            "the macOS archive is missing"
-        );
-
-        let mac = write("1.2.3", "aarch64-apple-darwin", b"n");
+        let mut expected = Vec::new();
+        for target in release::INCLUDED {
+            assert!(
+                error(b"n").starts_with("could not read "),
+                "the archive for {target} is missing"
+            );
+            expected.push((archive_name("1.2.3", target), write("1.2.3", target, b"n")));
+        }
         fs::write(scratch.0.join(SUMS), "not an archive").expect("another file is written");
         assert_eq!(
             included(&scratch.0, "1.2.3", b"l", b"n").expect("the archives"),
-            [(archive_name("1.2.3", "aarch64-apple-darwin"), mac)]
+            expected
         );
         assert_eq!(
             error(b"other notices"),
@@ -1220,12 +1649,27 @@ mod tests {
              THIRD-PARTY-NOTICES.txt than this build."
         );
 
+        let targets = release::INCLUDED.join(" or ");
+        let old_zip = scratch
+            .0
+            .join(archive_name("1.2.2", "x86_64-pc-windows-msvc"));
+        fs::write(&old_zip, "old").expect("an old archive is written");
+        assert_eq!(
+            error(b"n"),
+            format!(
+                "{} holds azure-double-1.2.2-x86_64-pc-windows-msvc.zip, which is not the \
+                 archive of azure-double 1.2.3 for {targets}.",
+                scratch.0.display()
+            )
+        );
+        fs::remove_file(&old_zip).expect("the old archive is removed");
+
         write("1.2.2", "aarch64-apple-darwin", b"n");
         assert_eq!(
             error(b"n"),
             format!(
                 "{} holds azure-double-1.2.2-aarch64-apple-darwin.tar.gz, which is not the \
-                 archive of azure-double 1.2.3 for aarch64-apple-darwin.",
+                 archive of azure-double 1.2.3 for {targets}.",
                 scratch.0.display()
             )
         );
@@ -1234,11 +1678,14 @@ mod tests {
     #[test]
     #[cfg(any(
         all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "macos", target_arch = "aarch64")
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
     ))]
     fn this_test_executable_is_one_for_its_own_target() {
         let target = if cfg!(target_os = "linux") {
             "x86_64-unknown-linux-gnu"
+        } else if cfg!(target_os = "windows") {
+            "x86_64-pc-windows-msvc"
         } else {
             "aarch64-apple-darwin"
         };
