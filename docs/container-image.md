@@ -31,6 +31,34 @@ Each line is there for a reason:
 
 The image needs no network when it runs: the services are in the executable, and the test runs the image with `--network none`.
 
+## Run a release image
+
+Each GitHub Release of Azure Double holds the image for each Linux architecture: `azure-double-<version>-linux-amd64.tar.gz` for x86-64 and `azure-double-<version>-linux-arm64.tar.gz` for arm64. Each file is the image that the Containerfile above builds around the release's static executable for that architecture, saved with `podman save --format docker-archive` and compressed with gzip. Inside, the image is named `localhost/azure-double:<version>`. The release doesn't push the image to a registry.
+
+Download the file for your machine's architecture and `SHA256SUMS` from the release. A Mac with Apple silicon runs arm64 Linux containers, so it uses the arm64 file. Set the version you downloaded and your architecture once, then check the file before you load it:
+
+```shell
+version=1.2.3
+arch=amd64
+grep -- "-$version-linux-$arch.tar.gz" SHA256SUMS | sha256sum -c
+```
+
+Replace `1.2.3` with the release's version, and use `arch=arm64` on an arm64 machine. On macOS, use `shasum -a 256 -c` in place of `sha256sum -c`. Either command must print the file name and `OK`. Then load the image and run it with a read-only root file system, with the four service ports published on the loopback address of the host:
+
+```shell
+podman load -i "azure-double-$version-linux-$arch.tar.gz"
+podman run -d --name double --read-only --pull=never -p 127.0.0.1:7401-7404:7401-7404 "localhost/azure-double:$version"
+```
+
+`podman load` prints `Loaded image: localhost/azure-double:<version>`. The rest of this page applies to the release image as well as to one you build.
+
+`--pull=never` makes the command fail rather than contact a registry if the image isn't loaded. Docker loads the same file. Unlike Podman, it mounts no writable `/tmp` for a read-only container, so add `--tmpfs /tmp`, where Azure Double keeps its state:
+
+```shell
+docker load -i "azure-double-$version-linux-$arch.tar.gz"
+docker run -d --name double --read-only --tmpfs /tmp --pull=never -p 127.0.0.1:7401-7404:7401-7404 "localhost/azure-double:$version"
+```
+
 ## Build the image
 
 Stage the Linux x86-64 executable in an empty folder and build from it:

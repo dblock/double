@@ -9,6 +9,7 @@ mod deny;
 mod dev_container;
 mod flags;
 mod guide_check;
+mod image;
 mod lint_fixtures;
 mod lint_map;
 mod notices;
@@ -55,6 +56,11 @@ Tasks:
   guide-check    Run each command in docs/getting-started.md, or in the given
                  guide, on a fresh Azure Linux 4 machine with Podman, and check
                  its output against the guide
+  image [--dir <directory>]
+                 Build the container image around the static Linux executable
+                 for the engine's architecture, from the checked archive in
+                 target/package or <directory>, save it as a gzip-compressed
+                 docker-archive there, and add it to SHA256SUMS
   lint [--staged]
                  Run the lint steps of ci, which build no executable and run
                  no test: fmt, clippy, doc, lint-fixtures, lint-map, content,
@@ -96,6 +102,7 @@ fn main() -> ExitCode {
             return ci::run(args).unwrap_or_else(|error| fail(&*error));
         }
         Some("deny") => deny::run(args),
+        Some("image") => image::run(args),
         Some("dev-container-pins") => match (args.next(), args.next()) {
             (containerfile, None) => dev_container::run(containerfile.as_deref().map(Path::new)),
             (_, Some(_)) => Err(USAGE.into()),

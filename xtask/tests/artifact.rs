@@ -49,6 +49,20 @@ const CHECKS: [&str; 12] = [
     "portal",
     "start",
 ];
+/// The checks of the release's container image for the host's architecture, which run after the
+/// distributions' checks when the directory holds the image.
+const IMAGE_CHECKS: [&str; 5] = [
+    "image-load",
+    "image-start",
+    "image-version",
+    "image-user",
+    "image-read-only",
+];
+/// The architecture of the host as image names spell it.
+#[cfg(target_arch = "aarch64")]
+const IMAGE_ARCH: &str = "arm64";
+#[cfg(not(target_arch = "aarch64"))]
+const IMAGE_ARCH: &str = "amd64";
 
 /// The other distributions' images that `artifact-check` runs the release's static build in.
 fn distributions() -> Vec<String> {
@@ -729,8 +743,37 @@ fn artifact_check_with_podman() {
     assert_podman();
     let scratch = Scratch::new("runtime");
     let release = package_for(&scratch.path("out"), RELEASE);
-    let result = xtask(&["artifact-check", "--dir", utf8(&release.dir)]);
-    let stdout = assert_checks_passed(&result, &scratch, &release_checks());
+    let dir = utf8(&release.dir);
+
+    // The image task builds the image around the checked executable and lists it.
+    let image = format!("azure-double-{}-linux-{IMAGE_ARCH}.tar.gz", release.version);
+    let tag = format!("localhost/azure-double:{}", release.version);
+    let built = succeeded(&xtask(&["image", "--dir", dir]), "image");
+    let lines: Vec<&str> = built.lines().collect();
+    assert_eq!(lines.len(), 3, "{built}");
+    assert!(lines[0].ends_with(&format!("  {image}")), "{built}");
+    assert!(lines[1].starts_with(&format!("image {tag} ")), "{built}");
+    assert_eq!(lines[2], dir);
+    let sums = fs::read_to_string(release.dir.join("SHA256SUMS")).expect("the sums");
+    assert!(sums.ends_with(&format!("{}\n", lines[0])), "{sums}");
+    assert_no_image(&tag, &scratch, "the image task");
+    let again = xtask(&["image", "--dir", dir]);
+    assert_eq!(again.status.code(), Some(1));
+    assert!(
+        text(&again.stderr).contains(&format!("already holds {image}.")),
+        "{}",
+        text(&again.stderr)
+    );
+
+    refuses_an_image_podman_already_has(&scratch, dir, &tag);
+
+    let result = xtask(&["artifact-check", "--dir", dir]);
+    let passed: Vec<String> = release_checks()
+        .into_iter()
+        .chain(IMAGE_CHECKS.map(str::to_owned))
+        .collect();
+    let stdout = assert_checks_passed(&result, &scratch, &passed);
+    assert_no_image(&tag, &scratch, "artifact-check");
     let lines: Vec<&str> = stdout.lines().collect();
     assert!(lines.contains(&"engine podman"), "{stdout}");
     assert!(
@@ -739,6 +782,78 @@ fn artifact_check_with_podman() {
             .is_some_and(|ms| ms.parse::<u64>().is_ok())),
         "the check reports no cold-start time"
     );
+}
+
+/// Asserts that Podman has no image named `tag` after `what` ran: `podman image exists` exits with
+/// status 1, which means a missing image, not an error.
+fn assert_no_image(tag: &str, scratch: &Scratch, what: &str) {
+    let exists = run("podman", &["image", "exists", tag], &scratch.0);
+    assert_eq!(
+        exists.status.code(),
+        Some(1),
+        "{what} left {tag}, or Podman couldn't tell: {}",
+        text(&exists.stderr)
+    );
+}
+
+/// Removes the image named in it, which the test built, when the test ends.
+struct Placeholder(String);
+
+impl Drop for Placeholder {
+    fn drop(&mut self) {
+        let _ = Command::new("podman").args(["rmi", "--", &self.0]).output();
+    }
+}
+
+/// Builds another image named `tag`, from the pinned Azure Linux 4 image with only a label added,
+/// and checks that `artifact-check` fails its image checks without touching that image.
+fn refuses_an_image_podman_already_has(scratch: &Scratch, dir: &str, tag: &str) {
+    let context = scratch.path("placeholder");
+    fs::create_dir_all(&context).expect("the context directory");
+    let base = fs::read_to_string(workspace().join("xtask/ci/azure-linux-image"))
+        .expect("the pinned image");
+    fs::write(
+        context.join("Containerfile"),
+        format!(
+            "FROM {}\nLABEL org.azure.double.test=placeholder\n",
+            base.trim()
+        ),
+    )
+    .expect("the Containerfile");
+    let placeholder = Placeholder(tag.to_owned());
+    succeeded(
+        &run(
+            "podman",
+            &["build", "--network", "none", "--tag", tag, utf8(&context)],
+            &scratch.0,
+        ),
+        "podman build",
+    );
+    let id = |what: &str| {
+        succeeded(
+            &run(
+                "podman",
+                &["image", "inspect", "--format", "{{.Id}}", tag],
+                &scratch.0,
+            ),
+            what,
+        )
+    };
+    let before = id("podman image inspect");
+
+    let result = xtask(&["artifact-check", "--dir", dir]);
+    let stdout = text(&result.stdout);
+    assert_eq!(result.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout.contains(&format!("FAILED image-load: Podman already has {tag};")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("FAILED image-read-only: the image did not load"),
+        "{stdout}"
+    );
+    assert_eq!(id("the placeholder after the checks"), before);
+    drop(placeholder);
 }
 
 /// Checks with `readelf`, independently of the task's own check, that `executable` is an ELF file
