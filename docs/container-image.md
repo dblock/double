@@ -32,9 +32,20 @@ Each line is there for a reason:
 
 The image needs no network when it runs: the services are in the executable, and the container starts with `--network none`.
 
+## Pull a release image
+
+A stable release also publishes its image to the GitHub Container Registry as one image for both architectures, so the engine pulls the one that matches the machine. A [next pre-release](releases.md#next-pre-releases) publishes none. Pull the release's version, its `<major>.<minor>`, or `latest`, and run it with the registry's name in place of `localhost/azure-double`:
+
+```shell
+podman pull ghcr.io/azure/double:1.2.3
+podman run -d --name double --read-only -p 127.0.0.1:7400-7404:7400-7404 ghcr.io/azure/double:1.2.3
+```
+
+[Container registry](releases.md#container-registry) describes how a release publishes it. To check the file you run, use the release's files below instead.
+
 ## Run a release image
 
-Each GitHub Release of Azure Double holds the image for each Linux architecture: `azure-double-<version>-linux-amd64.tar.gz` for x86-64 and `azure-double-<version>-linux-arm64.tar.gz` for arm64. Each file is the image that the Containerfile above builds around the release's static executable for that architecture, saved with `podman save --format docker-archive` and compressed with gzip. Inside, the image is named `localhost/azure-double:<version>`. The release doesn't push the image to a registry. A [next pre-release](releases.md#next-pre-releases) holds the same files with its build version, such as `0.1.0-next.3`.
+Each GitHub Release of Azure Double holds the image for each Linux architecture: `azure-double-<version>-linux-amd64.tar.gz` for x86-64 and `azure-double-<version>-linux-arm64.tar.gz` for arm64. Each file is the image that the Containerfile above builds around the release's static executable for that architecture, saved with `podman save --format docker-archive` and compressed with gzip. Inside, the image is named `localhost/azure-double:<version>`. A [next pre-release](releases.md#next-pre-releases) pushes no image to a registry. A [next pre-release](releases.md#next-pre-releases) holds the same files with its build version, such as `0.1.0-next.3`.
 
 Set up the container engine as [Installation](../README.md#installation) describes, or use [Docker](docker.md). The image to download is for the CPU of the machine that runs your containers, which the engine reports. A Mac with Apple silicon runs arm64 Linux containers, and an Intel Mac runs amd64 ones. In Bash, set the version and the architecture, download the image file and `SHA256SUMS`, then check the file before you load it:
 

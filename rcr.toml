@@ -1,4 +1,4 @@
-publication = ["github"]
+publication = ["github", "container"]
 changelog-format = "github-release-notes"
 manifest = "crates/azure-double/Cargo.toml"
 validation = [["cargo", "xtask", "ci"]]
@@ -85,6 +85,15 @@ artifact-check-command = [
 # Selects every file the package command downloaded. The check command requires exactly the
 # release's files.
 assets = ["target/release-assets/*"]
+
+# A stable release also publishes its two container images as one multi-architecture image,
+# ghcr.io/azure/double:<version>, with the tags <major>.<minor> and latest. The images are the
+# files that the build jobs built and artifact-check ran. The release job logs in with its
+# GITHUB_TOKEN, which has packages: write. A pre-release, such as 0.1.0-next.3, publishes none.
+[[container]]
+registry = "ghcr.io"
+repository = "azure/double"
+images = ["*-linux-amd64.tar.gz", "*-linux-arm64.tar.gz"]
 
 # Every push to main whose CI run passes publishes a GitHub prerelease, such as 0.1.0-next.3, of
 # the manifest's version. The release workflow selects it by its build version.
