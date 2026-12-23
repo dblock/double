@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::commits::Stamp;
 use crate::evidence::{self, Evidence, Identity};
 use crate::git::{Git, Repository as GitRepository, repository_url};
+use crate::policies::Policies;
 use crate::projects::Projects;
 use crate::protocol::{
     decoded_query, error, identifier, json_response, organization_url, paging, refuse_links,
@@ -101,6 +102,14 @@ pub(crate) fn show_operation() -> Operation {
 pub(crate) struct Scenarios {
     store: Store<Scenario>,
     clock: ServiceClock,
+}
+
+/// The other stores a pull request write reads or changes: the repositories created through the
+/// API, which a completion merges, and the policy configurations that apply to the pull request.
+#[derive(Clone, Copy)]
+pub(crate) struct Services<'a> {
+    pub(crate) git: &'a Git,
+    pub(crate) policies: &'a Policies,
 }
 
 #[derive(Clone, Debug)]
@@ -712,7 +721,7 @@ impl Scenarios {
     /// merges once: when another write to the pull request intervenes, the retry records the same
     /// merge. The branches and the pull request are stored separately, so if that write leaves the
     /// pull request inactive, the merge stays and the completion returns 409.
-    pub(crate) fn handle(&self, git: &Git, call: &Call<'_>) -> Response {
+    pub(crate) fn handle(&self, services: Services<'_>, call: &Call<'_>) -> Response {
         let mut merged = None;
         loop {
             let key = call_key(call);
@@ -732,7 +741,7 @@ impl Scenarios {
                 );
             }
             let mut next = (*current.value).clone();
-            let result = match self.change(&mut next, (git, &mut merged), call) {
+            let result = match self.change(&mut next, (services, &mut merged), call) {
                 Ok(result) => result,
                 Err(response) => return response,
             };
@@ -742,7 +751,7 @@ impl Scenarios {
                 .is_ok()
             {
                 if merged.is_some() {
-                    self.follow(git, scope(call));
+                    self.follow(services.git, scope(call));
                 }
                 return match call.route {
                     "devops.reviewers.reset" | "devops.reviewer.delete" | "devops.label.delete" => {
@@ -762,7 +771,7 @@ impl Scenarios {
     fn change(
         &self,
         scenario: &mut Scenario,
-        (git, merged): (&Git, &mut Option<Value>),
+        (services, merged): (Services<'_>, &mut Option<Value>),
         call: &Call<'_>,
     ) -> Result<Value, Response> {
         if call.route == "devops.reviewer.delete" {
@@ -792,7 +801,7 @@ impl Scenarios {
                 return pull_requests::add_label(&mut scenario.pull_request, &input);
             }
             "devops.pullRequest.update" => {
-                return self.update(scenario, (git, merged), call, &input);
+                return self.update(scenario, (services, merged), call, &input);
             }
             "devops.statuses.create" | "devops.statuses.update" => {
                 return self.statuses(scenario, call, input);
@@ -862,7 +871,7 @@ impl Scenarios {
     fn update(
         &self,
         scenario: &mut Scenario,
-        (git, merged): (&Git, &mut Option<Value>),
+        (services, merged): (Services<'_>, &mut Option<Value>),
         call: &Call<'_>,
         input: &Value,
     ) -> Result<Value, Response> {
@@ -871,6 +880,16 @@ impl Scenarios {
         if scenario.pull_request["status"] != "completed" {
             return Ok(scenario.pull_request.clone());
         }
+        if services
+            .policies
+            .applicable(call, &scenario.pull_request)
+            .iter()
+            .any(|configuration| configuration["isBlocking"] == true)
+        {
+            return Err(unsupported(
+                "The double doesn't evaluate branch policies, so it doesn't complete a pull request that an enabled blocking policy configuration applies to.",
+            ));
+        }
         if merged.is_none() {
             let now = Stamp {
                 date: date.clone(),
@@ -878,7 +897,7 @@ impl Scenarios {
             };
             let others = self.active_branches(call, Some(&call_key(call)));
             *merged = Some(pull_requests::complete(
-                git,
+                services.git,
                 call,
                 &scenario.pull_request,
                 commit,
@@ -887,7 +906,7 @@ impl Scenarios {
             )?);
         }
         // A rebase moves the source branch, which gives the pull request an iteration.
-        if let Ok(repository) = git.repository(call)
+        if let Ok(repository) = services.git.repository(call)
             && let Some(iteration) = next_iteration(scenario, &repository, &date)
         {
             record_iteration(scenario, iteration);

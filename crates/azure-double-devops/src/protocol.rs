@@ -234,6 +234,7 @@ pub(crate) fn check_version(call: &Call<'_>) -> Result<(), Response> {
         ],
         "devops.iterations.list" => &["api-version", "includeCommits"],
         "devops.evaluations.list" => &["api-version", "artifactId", "includeNotApplicable"],
+        "devops.policyConfigurations.list" => &["api-version", "scope", "policyType"],
         "devops.pushes.get" => &["api-version", "includeCommits", "includeRefUpdates"],
         "devops.items.get" => &[
             "api-version",
@@ -410,19 +411,28 @@ pub(crate) fn area_locations(area: &str, resources: &[(&str, &str, &str, u32)]) 
     )
 }
 
-/// The policy area's only served location. Its released version stays below its maximum, so the
-/// client, which asks for 7.2-preview.1, negotiates 7.1-preview.1, the version the Learn reference
-/// gives Evaluations - List.
+/// The policy area's served locations. The evaluations location's released version stays below
+/// its maximum, so the client, which asks for 7.2-preview.1, negotiates 7.1-preview.1, the version
+/// the Learn reference gives Evaluations - List. The configurations location is released at 7.1,
+/// the version the Learn reference gives each Configurations operation.
 pub(crate) fn policy_locations() -> Response {
+    let location = |id: &str, resource: &str, template: &str, released: &str| {
+        json!({
+            "id": id, "area": "policy", "resourceName": resource, "routeTemplate": template,
+            "resourceVersion": 1, "minVersion": "7.1", "maxVersion": "7.1", "releasedVersion": released,
+        })
+    };
     json_response(
         StatusCode::OK,
         &json!({
-            "count": 1,
-            "value": [{
-                "id": "c23ddff5-229c-4d04-a80b-0fdce9f360c8", "area": "policy",
-                "resourceName": "evaluations", "routeTemplate": "{project}/_apis/policy/{resource}",
-                "resourceVersion": 1, "minVersion": "7.1", "maxVersion": "7.1", "releasedVersion": "0.0",
-            }],
+            "count": 2,
+            "value": [
+                location("c23ddff5-229c-4d04-a80b-0fdce9f360c8", "evaluations", "{project}/_apis/policy/{resource}", "0.0"),
+                location(
+                    "dad91cbe-d183-45f8-9c6e-9c1164472121", "configurations",
+                    "{project}/_apis/policy/{resource}/{configurationId}", "7.1",
+                ),
+            ],
         }),
     )
 }

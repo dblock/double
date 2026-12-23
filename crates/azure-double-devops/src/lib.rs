@@ -18,6 +18,7 @@ mod git;
 mod git_transport;
 mod merges;
 mod pipelines;
+mod policies;
 mod projects;
 mod protocol;
 mod pull_requests;
@@ -37,6 +38,7 @@ pub struct DevOps {
     extensions: extensions::Extensions,
     git: git::Git,
     pipelines: pipelines::Pipelines,
+    policies: policies::Policies,
 }
 
 impl DevOps {
@@ -54,6 +56,7 @@ impl DevOps {
             git: git::Git::new(&randomness, clock.clone()),
             projects: Projects::new(randomness),
             pipelines: pipelines::Pipelines::new(clock.clone()),
+            policies: policies::Policies::new(clock.clone()),
             scenarios: scenarios::Scenarios::new(clock),
             extensions: extensions::Extensions::new(),
         }
@@ -105,13 +108,17 @@ impl DevOps {
         Some(params)
     }
 
-    /// Lists the pull requests of a project that exists through the API or an imported fixture.
-    fn project_pull_requests(&self, call: &Call<'_>) -> Response {
+    /// Whether the call's project exists through the API or an imported fixture.
+    fn project_exists(&self, call: &Call<'_>) -> bool {
         let organization = call.param("organization").expect("organization");
         let project = call.param("projectId").expect("project");
-        if self.projects.metadata(organization, project).is_none()
-            && !self.scenarios.holds_project(call)
-        {
+        self.projects.metadata(organization, project).is_some()
+            || self.scenarios.holds_project(call)
+    }
+
+    /// Lists the pull requests of a project that exists through the API or an imported fixture.
+    fn project_pull_requests(&self, call: &Call<'_>) -> Response {
+        if !self.project_exists(call) {
             return project_not_found();
         }
         self.scenarios.list(call)
@@ -160,6 +167,13 @@ impl DevOps {
             "devops.evaluations.list" => self.scenarios.evaluations(call),
             "devops.resourceAreas" => protocol::resource_areas(call),
             route if route.starts_with("devops.pipelines.") => self.pipelines.handle(call),
+            route if route.starts_with("devops.policyConfiguration") => {
+                if self.project_exists(call) {
+                    self.policies.handle(call)
+                } else {
+                    project_not_found()
+                }
+            }
             "devops.projects.create" => self.projects.create(call),
             "devops.projects.list" => self.projects.list(call),
             "devops.projects.get" => self.projects.get(call),
@@ -191,7 +205,13 @@ impl DevOps {
                 _ => self.scenarios.list(call),
             },
             "devops.pullRequests.byProject" => self.project_pull_requests(call),
-            route if PULL_REQUEST_ROUTES.contains(&route) => self.scenarios.handle(&self.git, call),
+            route if PULL_REQUEST_ROUTES.contains(&route) => self.scenarios.handle(
+                scenarios::Services {
+                    git: &self.git,
+                    policies: &self.policies,
+                },
+                call,
+            ),
             _ => error(
                 StatusCode::NOT_IMPLEMENTED,
                 "UnsupportedOperation",
@@ -262,6 +282,41 @@ const PULL_REQUEST_UPDATES: [(&str, Method, &str); 6] = [
     ),
 ];
 
+/// The routes that list policy evaluations and create, read, list, replace and delete policy
+/// configurations.
+const POLICY_ROUTES: [(&str, Method, &str); 6] = [
+    (
+        "devops.evaluations.list",
+        Method::GET,
+        "/{organization}/{projectId}/_apis/policy/evaluations",
+    ),
+    (
+        "devops.policyConfigurations.create",
+        Method::POST,
+        "/{organization}/{projectId}/_apis/policy/configurations",
+    ),
+    (
+        "devops.policyConfigurations.list",
+        Method::GET,
+        "/{organization}/{projectId}/_apis/policy/configurations",
+    ),
+    (
+        "devops.policyConfiguration.get",
+        Method::GET,
+        "/{organization}/{projectId}/_apis/policy/configurations/{configurationId}",
+    ),
+    (
+        "devops.policyConfiguration.update",
+        Method::PUT,
+        "/{organization}/{projectId}/_apis/policy/configurations/{configurationId}",
+    ),
+    (
+        "devops.policyConfiguration.delete",
+        Method::DELETE,
+        "/{organization}/{projectId}/_apis/policy/configurations/{configurationId}",
+    ),
+];
+
 impl Provider for DevOps {
     fn routes(&self) -> Vec<Route> {
         let mut routes: Vec<_> = [
@@ -310,7 +365,6 @@ impl Provider for DevOps {
                 "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/statuses"),
             ("devops.iterations.list", Method::GET, "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/iterations"),
             ("devops.iteration.get", Method::GET, "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/iterations/{iterationId}"),
-            ("devops.evaluations.list", Method::GET, "/{organization}/{projectId}/_apis/policy/evaluations"),
             ("devops.repositories.create", Method::POST, "/{organization}/{projectId}/_apis/git/repositories"),
             ("devops.repositories.list", Method::GET, "/{organization}/{projectId}/_apis/git/repositories"),
             ("devops.repositories.get", Method::GET, "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}"),
@@ -347,6 +401,7 @@ impl Provider for DevOps {
         ]
         .into_iter()
         .chain(PULL_REQUEST_UPDATES.into_iter().chain(git_transport::ROUTES))
+        .chain(POLICY_ROUTES)
         .map(|(id, method, path)| Route {
             id,
             method,
