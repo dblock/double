@@ -3,7 +3,10 @@
 //! The provider serves only the operations in `docs/services/azure-devops/operations.md`. It does not establish
 //! compatibility with the live service, implement Git transport, or implement real authorization.
 
+use std::sync::Arc;
+
 use azure_double_ambient::{Randomness, ServiceClock};
+use azure_double_directory::Directory;
 use azure_double_provider::http::{Method, StatusCode};
 use azure_double_provider::{
     Call, Host, Manage, ManagementError, Operation, Provider, Reply, Response, Route,
@@ -39,6 +42,8 @@ pub struct DevOps {
     git: git::Git,
     pipelines: pipelines::Pipelines,
     policies: policies::Policies,
+    clock: ServiceClock,
+    directory: Option<Arc<Directory>>,
 }
 
 impl DevOps {
@@ -57,8 +62,10 @@ impl DevOps {
             projects: Projects::new(randomness),
             pipelines: pipelines::Pipelines::new(clock.clone()),
             policies: policies::Policies::new(clock.clone()),
-            scenarios: scenarios::Scenarios::new(clock),
+            scenarios: scenarios::Scenarios::new(clock.clone()),
             extensions: extensions::Extensions::new(),
+            clock,
+            directory: None,
         }
     }
 
@@ -124,6 +131,14 @@ impl DevOps {
         self.scenarios.list(call)
     }
 
+    /// Also accepts a Microsoft Entra access token for Azure DevOps from a tenant in `directory`,
+    /// checked on the service clock.
+    #[must_use]
+    pub fn with_directory(mut self, directory: Arc<Directory>) -> Self {
+        self.directory = Some(directory);
+        self
+    }
+
     fn handle_projects(&self, call: &Call<'_>) -> Response {
         match call.route {
             "devops.extension.asset" | "devops.extension.rootAsset" => {
@@ -144,7 +159,7 @@ impl DevOps {
             }
             _ => {}
         }
-        if let Err(response) = protocol::authorize(call) {
+        if let Err(response) = protocol::authorize(call, self.directory.as_deref(), &self.clock) {
             return response;
         }
         if let Err(response) = protocol::check_version(call) {
@@ -426,7 +441,13 @@ impl Provider for DevOps {
             call.route,
             git_transport::DISCOVERY | git_transport::UPLOAD | git_transport::RECEIVE
         ) {
-            return git_transport::handle(&self.git, &self.projects, &self.scenarios, call);
+            return git_transport::handle(
+                &self.git,
+                &self.projects,
+                &self.scenarios,
+                (self.directory.as_deref(), &self.clock),
+                call,
+            );
         }
         self.agents
             .handle(call)

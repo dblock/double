@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test projects.test.js git.test.js reads.test.js evidence.test.js policies.test.js extension.test.js pipelines.test.js",
+    "test": "node --test projects.test.js git.test.js reads.test.js evidence.test.js policies.test.js entra.test.js extension.test.js pipelines.test.js",
     "test:extension": "node --test extension.test.js"
   },
   "dependencies": {

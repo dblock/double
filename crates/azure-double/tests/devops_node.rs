@@ -43,6 +43,7 @@ fn released_node_client_scenarios() {
             "reads.test.js",
             "evidence.test.js",
             "policies.test.js",
+            "entra.test.js",
             "extension.test.js",
             "pipelines.test.js",
         ])

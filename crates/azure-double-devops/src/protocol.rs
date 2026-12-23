@@ -1,6 +1,8 @@
 //! The released client's discovery and API-version negotiation.
 
 use azure_double_ambient::ServiceClock;
+use azure_double_bearer as bearer;
+use azure_double_directory::Directory;
 use azure_double_provider::http::header::ACCEPT;
 use azure_double_provider::http::{Method, StatusCode};
 pub(crate) use azure_double_provider::response::json as json_response;
@@ -76,18 +78,49 @@ fn decoded_name(name: &str) -> std::borrow::Cow<'_, str> {
     percent_encoding::percent_decode_str(name).decode_utf8_lossy()
 }
 
-/// Accepts the fictional marker as a bearer token or as the Basic password.
-pub(crate) fn authorize(call: &Call<'_>) -> Result<(), Response> {
+/// Azure DevOps' resource identifier and resource URI, as [Build Azure DevOps integrations with
+/// Microsoft Entra OAuth apps](https://learn.microsoft.com/en-us/azure/devops/integrate/get-started/authentication/entra-oauth?view=azure-devops#tips-for-building-and-migrating)
+/// gives them. A version 1.0 token names the one its client asked for in `aud`, and a version 2.0
+/// token names the identifier.
+const AUDIENCES: [&str; 2] = [
+    "499b84ac-1321-427f-aa17-267ca6975798",
+    "https://app.vssps.visualstudio.com",
+];
+
+/// Accepts the fictional marker as a bearer token or as the Basic password, or, when `directory`
+/// is there, a Microsoft Entra access token for Azure DevOps from one of its tenants that the
+/// instance's authority signed and that is current on `clock`.
+pub(crate) fn authorize(
+    call: &Call<'_>,
+    directory: Option<&Directory>,
+    clock: &ServiceClock,
+) -> Result<(), Response> {
     let authorization = authorization(call);
     if authorization.strip_prefix("Bearer ") == Some(LOCAL_MARKER)
         || basic_marker(authorization, LOCAL_MARKER)
+        || directory.is_some_and(|directory| {
+            bearer::verify(
+                call,
+                directory,
+                clock,
+                || call.origins.get(Host::Authority).map(str::to_owned),
+                &AUDIENCES,
+                "Azure DevOps",
+            )
+            .is_some()
+        })
     {
         return Ok(());
     }
+    let message = if directory.is_some() {
+        "Send the fictional marker 'azure-double-local' as a bearer token or as the Basic password, or a current Microsoft Entra access token for Azure DevOps from this instance's authority as a bearer token, never real credentials."
+    } else {
+        "Send the fictional marker 'azure-double-local' as a bearer token or as the Basic password, never real credentials."
+    };
     Err(error(
         StatusCode::UNAUTHORIZED,
         "LocalMarkerRequired",
-        "Send the fictional marker 'azure-double-local' as a bearer token or as the Basic password, never real credentials.",
+        message,
     ))
 }
 

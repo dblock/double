@@ -5,6 +5,8 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io::Read;
 
+use azure_double_ambient::ServiceClock;
+use azure_double_directory::Directory;
 use azure_double_provider::http::{HeaderValue, Method, StatusCode, header};
 use azure_double_provider::{BODY_LIMIT, Call, Host, Response};
 use flate2::read::GzDecoder;
@@ -51,6 +53,7 @@ pub(crate) fn handle(
     git: &Git,
     projects: &Projects,
     scenarios: &Scenarios,
+    (directory, clock): (Option<&Directory>, &ServiceClock),
     call: &Call<'_>,
 ) -> Response {
     if !call
@@ -60,7 +63,7 @@ pub(crate) fn handle(
     {
         return unsupported("Smart Git uses the Azure DevOps HTTPS listener.");
     }
-    if let Err(mut response) = authorize(call) {
+    if let Err(mut response) = authorize(call, directory, clock) {
         response.headers_mut().insert(
             header::WWW_AUTHENTICATE,
             HeaderValue::from_static("Basic realm=\"Azure Double\""),

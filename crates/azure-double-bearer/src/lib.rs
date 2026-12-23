@@ -3,8 +3,9 @@
 //! A provider names its authority and accepted audiences. The check selects only a tenant the
 //! operator already loaded, verifies the RS256 signature with a key from the authority's
 //! `jwks_uri` on the same origin, then the issuer, audience and lifetime on the service clock.
-//! The provider then applies its own caller rules to the verified claims. Microsoft Graph and
-//! Resource Manager share this check, so a change to the token rules changes one place.
+//! The provider then applies its own caller rules to the verified claims. Microsoft Graph,
+//! Resource Manager and Azure DevOps share this check, so a change to the token rules changes one
+//! place.
 
 use std::io::Write;
 use std::sync::Arc;
