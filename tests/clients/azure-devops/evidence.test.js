@@ -247,3 +247,40 @@ test("the released client reads the details a fixture seeds for a pull request, 
   }
   assert.equal("isDraft" in (await exported()).scenario.pullRequest, false);
 });
+
+// Sends one request outside the released client, to read a status code the client turns into null or to
+// choose an API version.
+const send = (devOps, project, suffix, method, body, version = "7.1") => fetch(
+  new URL(`fabrikam/${project}/_apis/git/repositories/${repository}/pullRequests/101${suffix}?api-version=${version}`, devOps),
+  { method, headers: { authorization: `Bearer ${marker}`, "content-type": "application/json" }, body: body && JSON.stringify(body) },
+);
+
+test("the released client adds, lists and removes pull request labels", { timeout: 30000 }, async t => {
+  const { devOps, api, project, load, exported } = await setup(t);
+  const git = await api.getGitApi();
+  assert.deepEqual(await git.getPullRequestLabels(repository, 101, name), []);
+  assert.deepEqual(await git.createPullRequestLabel({ name: "Needs Review" }, repository, 101, name), { name: "Needs Review", active: true });
+  // A name that matches without ASCII case returns the label the pull request already has.
+  assert.deepEqual(await git.createPullRequestLabel({ name: "needs review" }, repository, 101, name), { name: "Needs Review", active: true });
+  await git.createPullRequestLabel({ name: "ready" }, repository, 101, name);
+  assert.deepEqual((await git.getPullRequestLabels(repository, 101, name)).map(label => label.name), ["Needs Review", "ready"]);
+  assert.deepEqual((await git.getPullRequestById(101, name)).labels.map(label => label.name), ["Needs Review", "ready"]);
+  assert.deepEqual((await exported()).scenario.pullRequest.labels, [{ name: "Needs Review", active: true }, { name: "ready", active: true }]);
+
+  await git.deletePullRequestLabels(repository, 101, "NEEDS REVIEW", name);
+  assert.deepEqual(await git.getPullRequestLabels(repository, 101, name), [{ name: "ready", active: true }]);
+  assert.equal((await send(devOps, project, "/labels/needs%20review", "DELETE")).status, 404);
+  await git.deletePullRequestLabels(repository, 101, "ready", name);
+  assert.deepEqual(await git.getPullRequestLabels(repository, 101, name), []);
+  assert.equal("labels" in (await exported()).scenario.pullRequest, false);
+
+  assert.equal((await send(devOps, project, "/labels", "POST", { name: "" })).status, 400);
+  assert.equal((await send(devOps, project, "/labels", "POST", { name: "ready", active: false })).status, 501);
+  const abandoned = scenario(evidence, 102);
+  abandoned.pullRequest.status = "abandoned";
+  abandoned.pullRequest.labels = [{ name: "ready" }];
+  assert.equal((await load(abandoned)).status, 200);
+  await assert.rejects(git.createPullRequestLabel({ name: "late" }, repository, 102, name), { statusCode: 409 });
+  await assert.rejects(git.deletePullRequestLabels(repository, 102, "ready", name), { statusCode: 409 });
+  assert.deepEqual(await git.getPullRequestLabels(repository, 102, name), [{ name: "ready", active: true }]);
+});

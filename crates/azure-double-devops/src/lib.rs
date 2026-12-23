@@ -206,9 +206,12 @@ impl DevOps {
 }
 
 /// The routes that read or change one stored pull request.
-const PULL_REQUEST_ROUTES: [&str; 16] = [
+const PULL_REQUEST_ROUTES: [&str; 19] = [
     "devops.pullRequest.get",
     "devops.statuses.list",
+    "devops.labels.list",
+    "devops.labels.create",
+    "devops.label.delete",
     "devops.iterations.list",
     "devops.threads.get",
     "devops.threads.create",
@@ -223,6 +226,25 @@ const PULL_REQUEST_ROUTES: [&str; 16] = [
     "devops.reviewer.get",
     "devops.reviewer.put",
     "devops.reviewer.delete",
+];
+
+/// The routes that read or write a pull request's labels.
+const PULL_REQUEST_LABELS: [(&str, Method, &str); 3] = [
+    (
+        "devops.labels.list",
+        Method::GET,
+        "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/labels",
+    ),
+    (
+        "devops.labels.create",
+        Method::POST,
+        "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/labels",
+    ),
+    (
+        "devops.label.delete",
+        Method::DELETE,
+        "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/labels/{labelIdOrName}",
+    ),
 ];
 
 impl Provider for DevOps {
@@ -309,6 +331,7 @@ impl Provider for DevOps {
                 "/{organization}/_extensions/{publisher}/{extension}/{version}/{asset}"),
         ]
         .into_iter()
+        .chain(PULL_REQUEST_LABELS)
         .map(|(id, method, path)| Route {
             id,
             method,

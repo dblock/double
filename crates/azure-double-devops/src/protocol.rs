@@ -348,6 +348,12 @@ pub(crate) fn git_locations() -> Response {
             1,
         ),
         (
+            "f22387e3-984e-4c52-9c6d-fbb8f14c812d",
+            "labels",
+            "{project}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/{resource}/{labelIdOrName}",
+            1,
+        ),
+        (
             "d43911ee-6958-46b0-a42b-8445b8a0d004",
             "iterations",
             "{project}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/{resource}/{iterationId}",

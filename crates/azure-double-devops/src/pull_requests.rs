@@ -1,4 +1,4 @@
-//! Construction of local PRs and explicit reviewer assignment and voting.
+//! Construction of local PRs, their labels, and explicit reviewer assignment and voting.
 
 use azure_double_ambient::ServiceClock;
 use azure_double_provider::http::StatusCode;
@@ -150,4 +150,72 @@ pub(crate) fn reviewer_index(reviewers: &[Value], id: &str) -> Result<usize, Res
                 "This identity is not a reviewer of this pull request.",
             )
         })
+}
+
+/// The labels on the pull request.
+pub(crate) fn labels(pull_request: &Value) -> &[Value] {
+    pull_request["labels"].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// Adds the label a client posts as active, or returns the label whose name matches it without
+/// ASCII case.
+pub(crate) fn add_label(pull_request: &mut Value, input: &Value) -> Result<Value, Response> {
+    if input
+        .as_object()
+        .is_none_or(|fields| fields.keys().any(|name| name != "name"))
+    {
+        return Err(unsupported("A new label takes only a name."));
+    }
+    let name = input["name"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .ok_or_else(|| invalid("A label needs a nonempty name."))?;
+    if let Some(label) = labels(pull_request)
+        .iter()
+        .find(|label| same_label(label, name))
+    {
+        return Ok(label.clone());
+    }
+    let label = json!({ "name": name, "active": true });
+    pull_request
+        .as_object_mut()
+        .expect("a stored pull request is an object")
+        .entry("labels")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .expect("stored labels")
+        .push(label.clone());
+    Ok(label)
+}
+
+/// Removes the label whose name matches the percent-encoded `name` without ASCII case.
+pub(crate) fn remove_label(pull_request: &mut Value, name: &str) -> Result<(), Response> {
+    let name = percent_encoding::percent_decode_str(name).decode_utf8_lossy();
+    let index = labels(pull_request)
+        .iter()
+        .position(|label| same_label(label, &name))
+        .ok_or_else(|| {
+            error(
+                StatusCode::NOT_FOUND,
+                "LabelNotFound",
+                "No label on this pull request has this name.",
+            )
+        })?;
+    let labels = pull_request["labels"]
+        .as_array_mut()
+        .expect("the label was found");
+    labels.remove(index);
+    if labels.is_empty() {
+        pull_request
+            .as_object_mut()
+            .expect("a stored pull request is an object")
+            .remove("labels");
+    }
+    Ok(())
+}
+
+fn same_label(label: &Value, name: &str) -> bool {
+    label["name"]
+        .as_str()
+        .is_some_and(|stored| stored.eq_ignore_ascii_case(name))
 }

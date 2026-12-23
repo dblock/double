@@ -655,55 +655,8 @@ impl Scenarios {
             let Some(current) = self.store.get(&key) else {
                 return not_found();
             };
-            if call.route == "devops.pullRequest.get" {
-                return json_response(StatusCode::OK, &current.value.pull_request);
-            }
-            if call.route == "devops.statuses.list" {
-                let statuses = current.value.evidence.as_ref();
-                return collection(statuses.map_or(&[], |evidence| &evidence.statuses));
-            }
-            if call.route == "devops.iterations.list" {
-                let Some(evidence) = &current.value.evidence else {
-                    return unsupported(
-                        "Iterations are listed only for imported pull requests, and this one was created through the API.",
-                    );
-                };
-                return match decoded_query(call, "includeCommits") {
-                    Ok(None) => collection(&evidence.iterations),
-                    Ok(Some(include)) if include == "false" => collection(&evidence.iterations),
-                    Ok(Some(_)) => unsupported(
-                        "Iteration commits are outside this scenario. Send includeCommits=false.",
-                    ),
-                    Err(response) => response,
-                };
-            }
-            if call.route == "devops.thread.get" {
-                return match thread_index(&current.value.threads, call) {
-                    Ok(index) => json_response(StatusCode::OK, &current.value.threads[index]),
-                    Err(response) => response,
-                };
-            }
-            if call.route == "devops.threads.get" {
-                return json_response(
-                    StatusCode::OK,
-                    &json!({ "count": current.value.threads.len(), "value": current.value.threads }),
-                );
-            }
-            let reviewers = current.value.pull_request["reviewers"]
-                .as_array()
-                .expect("stored reviewers");
-            if call.route == "devops.reviewers.list" {
-                return json_response(
-                    StatusCode::OK,
-                    &json!({ "count": reviewers.len(), "value": reviewers }),
-                );
-            }
-            if call.route == "devops.reviewer.get" {
-                return match reviewer_index(reviewers, call.param("reviewerId").expect("reviewer"))
-                {
-                    Ok(index) => json_response(StatusCode::OK, &reviewers[index]),
-                    Err(response) => response,
-                };
+            if let Some(response) = read(&current.value, call) {
+                return response;
             }
             if current.value.pull_request["status"] != "active" {
                 return error(
@@ -724,7 +677,7 @@ impl Scenarios {
             {
                 if matches!(
                     call.route,
-                    "devops.reviewers.reset" | "devops.reviewer.delete"
+                    "devops.reviewers.reset" | "devops.reviewer.delete" | "devops.label.delete"
                 ) {
                     return Response::new(azure_double_provider::Bytes::new());
                 }
@@ -742,6 +695,13 @@ impl Scenarios {
             reviewers.remove(index);
             return Ok(Value::Null);
         }
+        if call.route == "devops.label.delete" {
+            let name = call
+                .param("labelIdOrName")
+                .expect("the route captures a label");
+            pull_requests::remove_label(&mut scenario.pull_request, name)?;
+            return Ok(Value::Null);
+        }
         let input: Value = serde_json::from_slice(call.request.body()).map_err(|_invalid| {
             error(
                 StatusCode::BAD_REQUEST,
@@ -749,6 +709,9 @@ impl Scenarios {
                 "The request body must be JSON.",
             )
         })?;
+        if call.route == "devops.labels.create" {
+            return pull_requests::add_label(&mut scenario.pull_request, &input);
+        }
         if matches!(
             call.route,
             "devops.threads.create"
@@ -873,6 +836,49 @@ impl Scenarios {
         comments[comment]["lastContentUpdatedDate"] = json!(now);
         Ok(comments[comment].clone())
     }
+}
+
+/// The response to a read of the pull request, or none when the call changes it.
+fn read(scenario: &Scenario, call: &Call<'_>) -> Option<Response> {
+    let reviewers = scenario.pull_request["reviewers"]
+        .as_array()
+        .expect("stored reviewers");
+    Some(match call.route {
+        "devops.pullRequest.get" => json_response(StatusCode::OK, &scenario.pull_request),
+        "devops.statuses.list" => {
+            let statuses = scenario.evidence.as_ref();
+            collection(statuses.map_or(&[], |evidence| &evidence.statuses))
+        }
+        "devops.labels.list" => collection(pull_requests::labels(&scenario.pull_request)),
+        "devops.iterations.list" => {
+            let Some(evidence) = &scenario.evidence else {
+                return Some(unsupported(
+                    "Iterations are listed only for imported pull requests, and this one was created through the API.",
+                ));
+            };
+            match decoded_query(call, "includeCommits") {
+                Ok(None) => collection(&evidence.iterations),
+                Ok(Some(include)) if include == "false" => collection(&evidence.iterations),
+                Ok(Some(_)) => unsupported(
+                    "Iteration commits are outside this scenario. Send includeCommits=false.",
+                ),
+                Err(response) => response,
+            }
+        }
+        "devops.thread.get" => match thread_index(&scenario.threads, call) {
+            Ok(index) => json_response(StatusCode::OK, &scenario.threads[index]),
+            Err(response) => response,
+        },
+        "devops.threads.get" => collection(&scenario.threads),
+        "devops.reviewers.list" => collection(reviewers),
+        "devops.reviewer.get" => {
+            match reviewer_index(reviewers, call.param("reviewerId").expect("reviewer")) {
+                Ok(index) => json_response(StatusCode::OK, &reviewers[index]),
+                Err(response) => response,
+            }
+        }
+        _ => return None,
+    })
 }
 
 /// The thread statuses that thread creation and updates accept.
