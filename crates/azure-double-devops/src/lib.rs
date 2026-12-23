@@ -68,18 +68,10 @@ impl DevOps {
         self.named_repository_params(call).or(projects)
     }
 
-    /// Serves the Git routes. Repository reads see the repositories imported fixtures name, and
-    /// a created repository can't take one of their names.
+    /// Serves the Git routes, which see the repositories and active pull requests of imported or
+    /// created pull requests.
     fn handle_git(&self, call: &Call<'_>) -> Response {
-        let imported = if matches!(
-            call.route,
-            "devops.repositories.list" | "devops.repositories.get" | "devops.repositories.create"
-        ) {
-            self.scenarios.repositories(call)
-        } else {
-            Vec::new()
-        };
-        self.git.handle(&self.projects, &imported, call)
+        self.git.handle(&self.projects, &self.scenarios, call)
     }
 
     /// Replaces a repository name in the path with its ID. A segment that names no repository is

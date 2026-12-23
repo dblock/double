@@ -1,6 +1,6 @@
 //! Stateful repository metadata, branch refs, pushes and commit snapshots.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use azure_double_ambient::{Randomness, ServiceClock};
@@ -18,6 +18,7 @@ use crate::protocol::{
     decoded_query, error, input, json_response, organization_url, paging, project_not_found, query,
     refuse_links, unsupported,
 };
+use crate::scenarios::Scenarios;
 
 #[derive(Debug)]
 pub(crate) struct Git {
@@ -105,13 +106,13 @@ impl Git {
         })
     }
 
-    /// Serves the repository, ref, push, commit and item routes. `imported` holds the
-    /// repositories that imported pull request fixtures name in the call's project, which list
-    /// and read like repositories created through the API.
+    /// Serves the repository, ref, push, commit and item routes. The repositories that imported
+    /// pull request fixtures name in the call's project list and read like repositories created
+    /// through the API, and a ref update can't delete a branch that an active pull request names.
     pub(crate) fn handle(
         &self,
         projects: &Projects,
-        imported: &[Value],
+        scenarios: &Scenarios,
         call: &Call<'_>,
     ) -> Response {
         let organization = call.param("organization").expect("organization");
@@ -128,9 +129,9 @@ impl Git {
                     .filter(|(_key, item)| in_scope(&item.value, call))
                     .map(|(_key, item)| item.value.metadata.clone())
                     .collect();
-                for repository in imported {
+                for repository in scenarios.repositories(call) {
                     if !values.iter().any(|listed| listed["id"] == repository["id"]) {
-                        values.push(repository.clone());
+                        values.push(repository);
                     }
                 }
                 return json_response(
@@ -141,11 +142,12 @@ impl Git {
             let repository = self.repository(call);
             if call.route == "devops.repositories.get"
                 && repository.is_err()
-                && let Some(repository) = imported
-                    .iter()
+                && let Some(repository) = scenarios
+                    .repositories(call)
+                    .into_iter()
                     .find(|repository| repository["id"].as_str() == call.param("repositoryId"))
             {
-                return json_response(StatusCode::OK, repository);
+                return json_response(StatusCode::OK, &repository);
             }
             return match repository.and_then(|repo| read(&repo, call)) {
                 Ok(value) => json_response(StatusCode::OK, &value),
@@ -153,18 +155,23 @@ impl Git {
             };
         }
         if call.route == "devops.repositories.create" {
-            return match self.create(&project, imported, call) {
+            return match self.create(&project, &scenarios.repositories(call), call) {
                 Ok(value) => json_response(StatusCode::CREATED, &value),
                 Err(response) => response,
             };
         }
+        let in_review = if call.route == "devops.refs.update" {
+            scenarios.active_branches(call)
+        } else {
+            BTreeSet::new()
+        };
         let key = repository_key(call);
         loop {
             let Some(current) = self.store.get(&key) else {
                 return not_found("RepositoryNotFound");
             };
             let mut next = (*current.value).clone();
-            let value = match self.change(&mut next, call) {
+            let value = match self.change(&mut next, call, &in_review) {
                 Ok(value) => value,
                 Err(response) => return response,
             };
@@ -246,10 +253,17 @@ impl Git {
         }
     }
 
-    fn change(&self, repository: &mut Repository, call: &Call<'_>) -> Result<Value, Response> {
+    fn change(
+        &self,
+        repository: &mut Repository,
+        call: &Call<'_>,
+        in_review: &BTreeSet<String>,
+    ) -> Result<Value, Response> {
         match call.route {
             "devops.pushes.create" => commits::push(repository, &input(call)?, &self.clock),
-            "devops.refs.update" => update_refs(repository, &input::<Vec<RefUpdate>>(call)?),
+            "devops.refs.update" => {
+                update_refs(repository, &input::<Vec<RefUpdate>>(call)?, in_review)
+            }
             _ => Err(unsupported(call.route)),
         }
     }
@@ -444,7 +458,11 @@ fn item(repository: &Repository, call: &Call<'_>) -> Result<Value, Response> {
     Ok(value)
 }
 
-fn update_refs(repository: &mut Repository, updates: &[RefUpdate]) -> Result<Value, Response> {
+fn update_refs(
+    repository: &mut Repository,
+    updates: &[RefUpdate],
+    in_review: &BTreeSet<String>,
+) -> Result<Value, Response> {
     if updates.len() != 1 {
         return Err(unsupported(
             "Local ref updates support one branch per request.",
@@ -461,7 +479,7 @@ fn update_refs(repository: &mut Repository, updates: &[RefUpdate]) -> Result<Val
         ));
     }
     if new == ZERO {
-        return Err(unsupported("Branch deletion is outside this Git scenario."));
+        return delete_ref(repository, update, in_review);
     }
     let previous = repository
         .refs
@@ -481,10 +499,53 @@ fn update_refs(repository: &mut Repository, updates: &[RefUpdate]) -> Result<Val
         repository.refs.insert(update.name.clone(), new.to_owned());
         "succeeded"
     };
-    Ok(json!({ "count": 1, "value": [{
+    Ok(ref_result(update, new, status))
+}
+
+/// Deletes a branch when `oldObjectId` names its current commit, the compare-and-swap other ref
+/// updates use. A missing branch reports `succeededNonExistentRef`, which the `GitRefUpdateStatus`
+/// enumeration describes as a successful delete of a ref that doesn't exist. `in_review` holds
+/// the branches that active pull requests name, which stay.
+fn delete_ref(
+    repository: &mut Repository,
+    update: &RefUpdate,
+    in_review: &BTreeSet<String>,
+) -> Result<Value, Response> {
+    if update.old_object_id == ZERO {
+        return Err(unsupported(
+            "A ref update with both oldObjectId and newObjectId all zeros is outside this Git scenario.",
+        ));
+    }
+    if repository.metadata["defaultBranch"].as_str() == Some(update.name.as_str()) {
+        return Err(unsupported(
+            "Deleting the repository's default branch is outside this Git scenario.",
+        ));
+    }
+    if in_review.contains(&update.name) {
+        return Err(unsupported(
+            "Deleting a branch that an active pull request names as its source or target is outside this Git scenario.",
+        ));
+    }
+    let status = if commits::branch(&update.name) {
+        match repository.refs.get(&update.name) {
+            None => "succeededNonExistentRef",
+            Some(head) if *head != update.old_object_id => "staleOldObjectId",
+            Some(_head) => {
+                repository.refs.remove(&update.name);
+                "succeeded"
+            }
+        }
+    } else {
+        "invalidRefName"
+    };
+    Ok(ref_result(update, ZERO, status))
+}
+
+fn ref_result(update: &RefUpdate, new: &str, status: &str) -> Value {
+    json!({ "count": 1, "value": [{
         "name": update.name, "oldObjectId": update.old_object_id, "newObjectId": new,
-        "updateStatus": status, "success": status == "succeeded",
-    }] }))
+        "updateStatus": status, "success": status.starts_with("succeeded"),
+    }] })
 }
 
 fn ancestor(repository: &Repository, old: &str, new: &str) -> bool {

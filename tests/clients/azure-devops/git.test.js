@@ -207,6 +207,51 @@ test("the released client lists a repository's pushes newest first, from a date 
   await assert.rejects(git.getPushes(id, project, undefined, undefined, { toDate: new Date(later) }), { statusCode: 501 });
 });
 
+// Refs - Update's GitRefUpdateStatus: succeededNonExistentRef means the delete completed but the ref didn't exist.
+test("the released client deletes a branch only when its old object ID matches", { timeout: 30000 }, async (t) => {
+  const { git, id, project } = await setup(t);
+  const { commit } = await history(git, id, project);
+  const [stale] = await git.updateRefs([{ name: feature, oldObjectId: "f".repeat(40), newObjectId: zero }], id, project);
+  assert.equal(stale.success, false);
+  assert.equal(stale.updateStatus, types.GitRefUpdateStatus.StaleOldObjectId);
+  assert.deepEqual((await git.getRefs(id, project)).map(({ name }) => name), [main, feature]);
+  const [deleted] = await git.updateRefs([{ name: feature, oldObjectId: commit, newObjectId: zero }], id, project);
+  assert.equal(deleted.success, true);
+  assert.equal(deleted.updateStatus, types.GitRefUpdateStatus.Succeeded);
+  assert.equal(deleted.newObjectId, zero);
+  assert.deepEqual((await git.getRefs(id, project)).map(({ name, objectId }) => [name, objectId]), [[main, commit]]);
+  assert.equal((await git.getPushes(id, project)).length, 1, "the deletion records no push");
+  const [again] = await git.updateRefs([{ name: feature, oldObjectId: commit, newObjectId: zero }], id, project);
+  assert.equal(again.success, true);
+  assert.equal(again.updateStatus, types.GitRefUpdateStatus.SucceededNonExistentRef);
+  assert.deepEqual((await git.getRefs(id, project)).map(({ name }) => name), [main]);
+  await assert.rejects(git.updateRefs([{ name: feature, oldObjectId: zero, newObjectId: zero }], id, project), { statusCode: 501 });
+  const [recreated] = await git.updateRefs([{ name: feature, oldObjectId: zero, newObjectId: commit }], id, project);
+  assert.equal(recreated.success, true);
+});
+
+test("deleting the repository's default branch is refused", { timeout: 30000 }, async (t) => {
+  const { git, id, project } = await setup(t);
+  const { commit } = await history(git, id, project);
+  assert.equal((await git.getRepository(id, project)).defaultBranch, main);
+  await assert.rejects(git.updateRefs([{ name: main, oldObjectId: commit, newObjectId: zero }], id, project), { statusCode: 501 });
+  assert.deepEqual((await git.getRefs(id, project)).map(({ name }) => name), [main, feature]);
+});
+
+// The published sources don't say what happens to a pull request whose branch is deleted.
+test("deleting a branch that an active pull request names as its source or target is refused", { timeout: 30000 }, async (t) => {
+  const { git, id, project } = await setup(t);
+  const { commit } = await history(git, id, project);
+  const release = "refs/heads/release";
+  const [created] = await git.updateRefs([{ name: release, oldObjectId: zero, newObjectId: commit }], id, project);
+  assert.equal(created.success, true);
+  const pr = await git.createPullRequest({ title: "Hold both branches", sourceRefName: feature, targetRefName: release }, id, project);
+  for (const name of [feature, release]) {
+    await assert.rejects(git.updateRefs([{ name, oldObjectId: commit, newObjectId: zero }], id, project), { statusCode: 501 });
+  }
+  assert.deepEqual((await git.getRefs(id, project)).map(({ name }) => name), [main, release, feature]);
+  assert.deepEqual(await git.getPullRequest(id, pr.pullRequestId, project), pr);
+});
 test("item links retain their resolved revision after the default branch moves", { timeout: 30000 }, async (t) => {
   const { git, id, project } = await setup(t);
   const path = "/src/caf\u00e9 notes.txt";

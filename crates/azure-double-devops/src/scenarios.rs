@@ -1,5 +1,7 @@
 //! Local PR state, explicit fixture imports and reviewer/thread operations.
 
+use std::collections::BTreeSet;
+
 use azure_double_ambient::ServiceClock;
 use azure_double_provider::http::{Method, StatusCode};
 use azure_double_provider::{
@@ -548,6 +550,23 @@ impl Scenarios {
             }
         }
         repositories
+    }
+
+    /// The branches that active pull requests of the call's repository name as their source or
+    /// target.
+    pub(crate) fn active_branches(&self, call: &Call<'_>) -> BTreeSet<String> {
+        let mut branches = BTreeSet::new();
+        for (_key, item) in self.store.snapshot().iter() {
+            let pull_request = &item.value.pull_request;
+            if in_scope(&item.value, call) && pull_request["status"] == "active" {
+                for field in ["sourceRefName", "targetRefName"] {
+                    if let Some(name) = pull_request[field].as_str() {
+                        branches.insert(name.to_owned());
+                    }
+                }
+            }
+        }
+        branches
     }
 
     /// The ID of the imported repository named `name` in the call's project, compared without
