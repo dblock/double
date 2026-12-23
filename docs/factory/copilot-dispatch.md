@@ -17,7 +17,7 @@ runner run ... -- copilot-dispatch [--copilot PROGRAM] [--plugin-dir DIR] [--cre
 | `--credits-per-unit CREDITS` | The AI credits that one unit of the runner's budget stands for | 10 |
 | `--model-for AGENT=MODEL` | The model for one agent, by its name in any letter case; repeat it for more agents | none |
 | `--repair-model MODEL` | The model for every repair attempt | none |
-| `COPILOT-ARG` | Any other argument, passed to Copilot unchanged, such as `--model MODEL` and `--allow-all`, a permission option a run without a person needs | none |
+| `COPILOT-ARG` | Any other argument, passed to Copilot unchanged, such as `--model MODEL` and `--allow-all`, a permission option a run without a person needs. `--trust-folder` is [refused](#what-it-reports) | none |
 
 ## What it does for each work order
 
@@ -72,6 +72,7 @@ A valid result file doesn't need the record. The recovered reply still decides a
 - the step has no prompt;
 - the step's limit is under 30 AI credits. Copilot 1.0.125 refuses a lower `--max-ai-credits` with `Use at least 30 AI credits.` and does no work;
 - an option is malformed;
+- the Copilot arguments include `--trust-folder`. Copilot 1.0.129 exits with `error: the argument '--session-id <id>' cannot be used with '--trust-folder'` and does no work, and `copilot-dispatch` adds `--session-id` to read the call's spending. To trust the run's folder, list it in `trustedFolders` in `config.json` in the Copilot home directory, the state `copilot help config` describes as "folders you have trusted, so the CLI does not ask again before working in them". Unlike `--trust-folder`, which trusts the folder for one session, an entry there stays for every later Copilot session that uses that home directory;
 - the Copilot program can't start;
 - a result file left by an earlier call can't be deleted, which gives `cannot remove the earlier result` with the file and the error, because the old file could pass for this call's result.
 

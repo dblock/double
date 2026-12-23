@@ -149,6 +149,7 @@ const TESTS: &[harness::Test] = &[
         "limit_under_copilot_minimum_is_refused",
         dispatch::limit_under_copilot_minimum_is_refused,
     ),
+    ("trust_folder_is_refused", dispatch::trust_folder_is_refused),
     (
         "missing_copilot_uses_no_attempt",
         dispatch::missing_copilot_uses_no_attempt,

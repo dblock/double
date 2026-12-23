@@ -23,7 +23,8 @@
 //! Copilot gets a short prompt that points to it; the report then names the file as `prompt`.
 //! An order it refuses before Copilot starts reports
 //! `{"started": false, "reason": ...}` instead, so the runner counts no attempt. Every option
-//! it doesn't know goes to Copilot unchanged. `--model-for <agent>=<model>` gives one agent its
+//! it doesn't know goes to Copilot unchanged, except `--trust-folder`, which it refuses because
+//! Copilot doesn't run it beside `--session-id`. `--model-for <agent>=<model>` gives one agent its
 //! own model in place of any `--model` among those arguments, and `--repair-model <model>`
 //! does the same for every repair attempt: an order that repeats its step or carries repair
 //! tasks from a failed check.
@@ -92,6 +93,10 @@ const TICK: Duration = Duration::from_millis(500);
 
 /// The Copilot options that pick the session to run, so the call doesn't start one of its own.
 const PICKS: [&str; 4] = ["--session-id", "--resume", "-r", "--continue"];
+
+/// The Copilot option this program refuses. Copilot 1.0.129 doesn't run with both
+/// `--trust-folder` and `--session-id`, and the call adds `--session-id` to read its spending.
+const TRUST: &str = "--trust-folder";
 
 /// The exit code for a work order this program refuses before calling Copilot.
 const REFUSED: u8 = 2;
@@ -299,6 +304,17 @@ fn options(mut args: Vec<String>) -> Result<Options, String> {
                 break;
             }
         }
+    }
+    if let Some(trust) = options
+        .extra
+        .iter()
+        .find(|arg| *arg == TRUST || arg.starts_with(&format!("{TRUST}=")))
+    {
+        return Err(format!(
+            "copilot-dispatch doesn't pass `{trust}` to Copilot, which doesn't run it beside \
+             `--session-id`; list the folder in `trustedFolders` in `config.json` in the Copilot \
+             home directory instead"
+        ));
     }
     Ok(options)
 }

@@ -309,6 +309,25 @@ pub(crate) fn limit_under_copilot_minimum_is_refused() {
     assert_eq!(scratch.calls(), Vec::<Vec<String>>::new());
 }
 
+/// Copilot 1.0.129 refuses `--trust-folder` beside the `--session-id` the dispatch program
+/// adds, without doing any work. The dispatch program refuses the order first and points to
+/// `trustedFolders`, so the runner charges nothing for a call that never ran.
+pub(crate) fn trust_folder_is_refused() {
+    for trust in ["--trust-folder", "--trust-folder=."] {
+        let scratch = Scratch::new("trust-folder");
+        let prompt = scratch.root.join("prompt.md");
+        fs::write(&prompt, "Plan.\n").unwrap();
+        scratch.answer(&json!({ "output": PLAN }));
+        let mut options = options();
+        options.push(trust.to_owned());
+        let out = scratch.dispatch(&scratch.order(Some(&prompt)), &options);
+        let reason = refusal(&out);
+        assert!(reason.contains("--trust-folder"), "{trust}: {reason}");
+        assert!(reason.contains("trustedFolders"), "{trust}: {reason}");
+        assert_eq!(scratch.calls(), Vec::<Vec<String>>::new(), "{trust}");
+    }
+}
+
 /// A dispatch program that can't start Copilot uses none of the step's attempts. The runner
 /// releases the reservation and stops with the reason, and the run continues from the same
 /// step once Copilot can start, although the step allows one attempt.
