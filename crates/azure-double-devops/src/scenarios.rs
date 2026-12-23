@@ -6,10 +6,10 @@ use azure_double_provider::{
     Call, Field, Host, Kind, Manage, ManagementError, Operation, Output, Record, Reply, Response,
 };
 use azure_double_state::{Precondition, PutRefused, Store, Version};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::evidence::{self, Evidence};
+use crate::evidence::{self, Evidence, Identity};
 use crate::git::{Git, Repository as GitRepository, repository_url};
 use crate::projects::Projects;
 use crate::protocol::{
@@ -123,14 +123,6 @@ struct Input {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Identity {
-    id: String,
-    display_name: String,
-    unique_name: Option<String>,
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Repository {
     id: String,
@@ -147,7 +139,60 @@ struct PullRequest {
     source_ref_name: String,
     target_ref_name: String,
     reviewers: Vec<Reviewer>,
+    #[serde(default)]
+    is_draft: bool,
+    #[serde(default)]
+    labels: Vec<Label>,
+    last_merge_source_commit: Option<MergeCommit>,
+    last_merge_target_commit: Option<MergeCommit>,
+    auto_complete_set_by: Option<Identity>,
+    completion_options: Option<CompletionOptions>,
 }
+
+/// `WebApiTagDefinition` in the published Git specification, with the fields a fixture names.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Label {
+    name: String,
+    #[serde(default = "active")]
+    active: bool,
+}
+
+const fn active() -> bool {
+    true
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MergeCommit {
+    commit_id: String,
+}
+
+/// `GitPullRequestCompletionOptions` in the published Git specification, with the fields a fixture
+/// names.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CompletionOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merge_strategy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delete_source_branch: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transition_work_items: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merge_commit_message: Option<String>,
+}
+
+/// The optional pull request fields a fixture seeds, in the fixture's own spelling, which is
+/// also the spelling the reads return.
+const DETAILS: &[&str] = &[
+    "isDraft",
+    "labels",
+    "lastMergeSourceCommit",
+    "lastMergeTargetCommit",
+    "autoCompleteSetBy",
+    "completionOptions",
+];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -160,6 +205,8 @@ struct Reviewer {
     is_flagged: bool,
     #[serde(default)]
     is_container: bool,
+    #[serde(default)]
+    is_required: bool,
 }
 
 impl Scenarios {
@@ -216,30 +263,12 @@ impl Scenarios {
             "id": input.actor.id, "displayName": input.actor.display_name,
             "uniqueName": input.actor.unique_name,
         });
-        let reviewers: Vec<_> = pr
-            .reviewers
-            .iter()
-            .map(|reviewer| {
-                let mut value = json!({
-                    "id": reviewer.id, "displayName": reviewer.display_name, "vote": reviewer.vote,
-                    "isFlagged": reviewer.is_flagged, "isContainer": reviewer.is_container,
-                });
-                if let Some(unique_name) = &reviewer.unique_name {
-                    value["uniqueName"] = json!(unique_name);
-                }
-                value
-            })
-            .collect();
+        let pull_request = pull_request_value(&input, &project, &actor);
         let scenario = Scenario {
             organization: organization.to_owned(),
             project: project.clone(),
             actor: actor.clone(),
-            pull_request: json!({
-                "repository": { "id": repository_id, "name": input.repository.name, "project": project },
-                "pullRequestId": pr.id, "title": pr.title, "status": pr.status,
-                "sourceRefName": pr.source_ref_name, "targetRefName": pr.target_ref_name,
-                "createdBy": actor, "reviewers": reviewers,
-            }),
+            pull_request,
             evidence: Some(evidence),
             threads: Vec::new(),
             notifications: Vec::new(),
@@ -338,6 +367,11 @@ impl Scenarios {
                 "reviewers": pr["reviewers"],
             },
         });
+        for field in DETAILS {
+            if let Some(value) = pr.get(field) {
+                scenario["pullRequest"][field] = value.clone();
+            }
+        }
         if let Some(Value::Object(evidence)) =
             current.value.evidence.as_ref().and_then(Evidence::export)
         {
@@ -898,6 +932,90 @@ fn check_input(input: &Input) -> Result<(), ManagementError> {
             "The fixture needs named identities and repository, a positive PR number, active/completed/abandoned status, refs/heads branches, and distinct reviewers with votes -10, -5, 0, 5 or 10.",
         ));
     }
+    let commit = |merge: &Option<MergeCommit>| {
+        merge.as_ref().is_none_or(|merge| {
+            merge.commit_id.len() == 40
+                && merge.commit_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    };
+    if pr.labels.iter().any(|label| label.name.is_empty())
+        || !commit(&pr.last_merge_source_commit)
+        || !commit(&pr.last_merge_target_commit)
+        || pr
+            .auto_complete_set_by
+            .as_ref()
+            .is_some_and(|identity| !identity.is_named())
+        || pr
+            .completion_options
+            .as_ref()
+            .and_then(|options| options.merge_strategy.as_deref())
+            .is_some_and(|strategy| {
+                !matches!(
+                    strategy,
+                    "noFastForward" | "squash" | "rebase" | "rebaseMerge"
+                )
+            })
+    {
+        return Err(ManagementError::invalid_input(
+            "Labels need names, merge commits a 40-digit hexadecimal commitId, autoCompleteSetBy a named identity, and a mergeStrategy is noFastForward, squash, rebase or rebaseMerge.",
+        ));
+    }
 
     Ok(())
+}
+
+/// The pull request a fixture seeds, in the shape the reads return.
+fn pull_request_value(input: &Input, project: &Value, actor: &Value) -> Value {
+    let pr = &input.pull_request;
+    let repository_id = &input.repository.id;
+    let reviewers: Vec<_> = pr
+        .reviewers
+        .iter()
+        .map(|reviewer| {
+            let mut value = json!({
+                "id": reviewer.id, "displayName": reviewer.display_name, "vote": reviewer.vote,
+                "isFlagged": reviewer.is_flagged, "isContainer": reviewer.is_container,
+            });
+            if let Some(unique_name) = &reviewer.unique_name {
+                value["uniqueName"] = json!(unique_name);
+            }
+            if reviewer.is_required {
+                value["isRequired"] = json!(true);
+            }
+            value
+        })
+        .collect();
+    let mut pull_request = json!({
+        "repository": { "id": repository_id, "name": input.repository.name, "project": project },
+        "pullRequestId": pr.id, "title": pr.title, "status": pr.status,
+        "sourceRefName": pr.source_ref_name, "targetRefName": pr.target_ref_name,
+        "createdBy": actor, "reviewers": reviewers,
+    });
+    if pr.is_draft {
+        pull_request["isDraft"] = json!(true);
+    }
+    if !pr.labels.is_empty() {
+        pull_request["labels"] = to_value(&pr.labels);
+    }
+    for (field, value) in [
+        (
+            "lastMergeSourceCommit",
+            to_value(&pr.last_merge_source_commit),
+        ),
+        (
+            "lastMergeTargetCommit",
+            to_value(&pr.last_merge_target_commit),
+        ),
+        ("completionOptions", to_value(&pr.completion_options)),
+        ("autoCompleteSetBy", to_value(&pr.auto_complete_set_by)),
+    ] {
+        if !value.is_null() {
+            pull_request[field] = value;
+        }
+    }
+    pull_request
+}
+
+fn to_value(fixture: &impl Serialize) -> Value {
+    serde_json::to_value(fixture).expect("fixture types serialize to JSON")
 }

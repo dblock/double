@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import net from "node:net";
 import { test } from "node:test";
 import sdk from "azure-devops-node-api";
-import { GitStatusState } from "azure-devops-node-api/interfaces/GitInterfaces.js";
+import { GitPullRequestMergeStrategy, GitStatusState } from "azure-devops-node-api/interfaces/GitInterfaces.js";
 import { PolicyEvaluationStatus } from "azure-devops-node-api/interfaces/PolicyInterfaces.js";
 import { client, createProject, createReviewWorkflow, marker, start } from "./scenario-client.js";
 
@@ -51,7 +51,7 @@ async function setup(t, pullRequestId = 101) {
   assert.equal(response.status, 200, await response.text());
   const exported = async () => (await fetch(new URL(`${management}/${repository}/101`, portal))).json();
   const artifact = `vstfs:///CodeReview/CodeReviewId/${project}/${pullRequestId}`;
-  return { devOps, api, project, load, exported, artifact };
+  return { devOps, portal, api, project, load, exported, artifact };
 }
 
 const connect = (devOps, handler) =>
@@ -175,4 +175,75 @@ test("seeded evidence exports unchanged and invalid evidence is refused", { time
   ];
   for (const seeded of invalid) assert.equal((await load(scenario(seeded))).status, 400, JSON.stringify(seeded));
   assert.deepEqual((await exported()).scenario, document);
+});
+
+test("the released client reads the details a fixture seeds for a pull request, its statuses and policies", { timeout: 30000 }, async t => {
+  const { api, project, load, exported, portal } = await setup(t);
+  const author = { id: "author-one", displayName: "Avery Author" };
+  const required = { id: "reviewer-one", displayName: "Riley Reviewer", vote: 0, isRequired: true };
+  const configuration = {
+    id: 7, isEnabled: true, isBlocking: true,
+    type: { id: "fa4e907d-c16b-4a4c-9dfa-4906e5d171dd", displayName: "Minimum number of reviewers" },
+    settings: { minimumApproverCount: 1 },
+  };
+  const detailed = scenario({
+    iterations: [{ id: 1, sourceRefCommit: { commitId: first } }],
+    statuses: [{
+      iterationId: 1, state: "failed", context, description: "Build failed",
+      targetUrl: "https://ci.example.test/runs/1", createdBy: author, creationDate: "2030-01-02T03:04:05Z",
+    }],
+    policyEvaluations: [{ evaluationId: approved, status: "rejected", configuration, context: { buildId: 1 } }],
+  }, 102);
+  Object.assign(detailed.pullRequest, {
+    reviewers: [required], isDraft: true, labels: [{ name: "ready" }],
+    lastMergeSourceCommit: { commitId: first }, lastMergeTargetCommit: { commitId: second },
+    autoCompleteSetBy: author, completionOptions: { mergeStrategy: "squash", deleteSourceBranch: true },
+  });
+  assert.equal((await load(detailed)).status, 200);
+
+  const git = await api.getGitApi();
+  const read = await git.getPullRequestById(102, name);
+  assert.equal(read.isDraft, true);
+  assert.deepEqual(read.labels, [{ name: "ready", active: true }]);
+  assert.equal(read.lastMergeSourceCommit.commitId, first);
+  assert.equal(read.lastMergeTargetCommit.commitId, second);
+  assert.equal(read.reviewers[0].isRequired, true);
+  assert.equal(read.autoCompleteSetBy.displayName, author.displayName);
+  assert.equal(read.completionOptions.mergeStrategy, GitPullRequestMergeStrategy.Squash);
+  assert.equal(read.completionOptions.deleteSourceBranch, true);
+  const [status] = await git.getPullRequestStatuses(repository, 102, name);
+  assert.equal(status.description, "Build failed");
+  assert.equal(status.targetUrl, "https://ci.example.test/runs/1");
+  assert.equal(status.createdBy.id, author.id);
+  assert.equal(status.creationDate.toISOString(), "2030-01-02T03:04:05.000Z");
+  const [evaluation] = await (await api.getPolicyApi()).getPolicyEvaluations(name, `vstfs:///CodeReview/CodeReviewId/${project}/102`);
+  assert.equal(evaluation.status, PolicyEvaluationStatus.Rejected);
+  assert.equal(evaluation.configuration.isBlocking, true);
+  assert.equal(evaluation.configuration.type.displayName, configuration.type.displayName);
+  assert.deepEqual(evaluation.configuration.settings, configuration.settings);
+  assert.deepEqual(evaluation.context, { buildId: 1 });
+  const plain = await git.getPullRequestById(101, name);
+  for (const field of ["isDraft", "labels", "lastMergeSourceCommit", "autoCompleteSetBy", "completionOptions"]) assert.equal(field in plain, false, field);
+
+  const management = `api/management/devops/scenarios/fabrikam/${project}`;
+  const shown = (await (await fetch(new URL(`${management}/${repository}/102`, portal))).json()).scenario;
+  assert.deepEqual(shown.pullRequest.labels, read.labels);
+  assert.equal(shown.pullRequest.completionOptions.mergeStrategy, "squash");
+  assert.equal((await load(shown)).status, 200);
+  assert.deepEqual((await (await fetch(new URL(`${management}/${repository}/102`, portal))).json()).scenario, shown);
+  const invalid = [
+    { statuses: [{ ...detailed.statuses[0], targetUrl: "ftp://ci.example.test/1" }] },
+    { statuses: [{ ...detailed.statuses[0], creationDate: "yesterday" }] },
+    { statuses: [{ ...detailed.statuses[0], createdBy: { id: "", displayName: "" } }] },
+    { policyEvaluations: [{ evaluationId: approved, status: "approved", configuration: { ...configuration, id: 0 } }] },
+  ];
+  for (const seeded of invalid) {
+    assert.equal((await load(scenario({ iterations: detailed.iterations, ...seeded }, 103))).status, 400, JSON.stringify(seeded));
+  }
+  for (const pullRequest of [{ completionOptions: { mergeStrategy: "fastForward" } }, { labels: [{ name: "ready", color: "red" }] }]) {
+    const document = scenario({}, 103);
+    Object.assign(document.pullRequest, pullRequest);
+    assert.equal((await load(document)).status, 400, JSON.stringify(pullRequest));
+  }
+  assert.equal("isDraft" in (await exported()).scenario.pullRequest, false);
 });
