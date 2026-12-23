@@ -111,6 +111,11 @@ test("the released client lists the policy evaluations on one pull request", { t
   const running = { evaluationId: "30000000-0000-4000-8000-000000000003", status: "running" };
   assert.equal((await load(scenario({ policyEvaluations: [running] }, 102))).status, 200);
   const policy = await api.getPolicyApi();
+  // Configurations don't evaluate an imported pull request, which keeps its seeded records.
+  await policy.createPolicyConfiguration({
+    isEnabled: true, isBlocking: true, type: { id: "fa4e907d-c16b-4a4c-9dfa-4906e5d171dd" },
+    settings: { minimumApproverCount: 1, scope: [{ repositoryId: repository, refName: "refs/heads/main", matchKind: "exact" }] },
+  }, name);
   const applicable = await policy.getPolicyEvaluations(name, artifact);
   assert.deepEqual(applicable.map(record => [record.evaluationId, record.status, record.artifactId]),
     [[approved, PolicyEvaluationStatus.Approved, artifact]]);
@@ -341,7 +346,7 @@ test("the released client posts and removes pull request statuses", { timeout: 3
     [[1, "build"], [2, "review"]]);
 });
 
-test("a pull request created through the API refuses status writes", { timeout: 30000 }, async t => {
+test("a pull request created through the API takes statuses for its iterations", { timeout: 30000 }, async t => {
   const { api, project } = await setup(t);
   const created = await createReviewWorkflow(api, project, {
     repository: { name: "created" },
@@ -349,14 +354,17 @@ test("a pull request created through the API refuses status writes", { timeout: 
       reviewers: [{ id: "reviewer-one", displayName: "Riley Reviewer", vote: 0 }] },
   });
   const git = await api.getGitApi();
+  const posted = await git.createPullRequestStatus({ state: "pending", context: { name: "build" } }, created.repository.id, created.pullRequestId, name);
+  assert.deepEqual([posted.id, posted.state, "iterationId" in posted, posted.createdBy.id], [1, GitStatusState.Pending, false, created.createdBy.id]);
+  // Creating the pull request records its first iteration, and only that one.
+  const first = await git.createPullRequestStatus({ iterationId: 1, state: "succeeded", context: { name: "build" } }, created.repository.id, created.pullRequestId, name);
+  assert.deepEqual([first.id, first.iterationId], [2, 1]);
   await assert.rejects(
-    git.createPullRequestStatus({ state: "pending", context: { name: "build" } }, created.repository.id, created.pullRequestId, name),
-    { statusCode: 501 },
+    git.createPullRequestStatus({ iterationId: 2, state: "pending", context: { name: "build" } }, created.repository.id, created.pullRequestId, name),
+    { statusCode: 400 },
   );
-  await assert.rejects(
-    git.updatePullRequestStatuses(null, [{ op: "remove", path: "/1" }], created.repository.id, created.pullRequestId, name),
-    { statusCode: 501 },
-  );
+  assert.equal((await git.getPullRequestIterations(created.repository.id, created.pullRequestId, name)).length, 1);
+  await git.updatePullRequestStatuses(null, [{ op: "remove", path: "/1" }, { op: "remove", path: "/2" }], created.repository.id, created.pullRequestId, name);
   assert.deepEqual(await git.getPullRequestStatuses(created.repository.id, created.pullRequestId, name), []);
 });
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PullRequestStatus } from "azure-devops-node-api/interfaces/GitInterfaces.js";
+import { GitStatusState, PullRequestStatus } from "azure-devops-node-api/interfaces/GitInterfaces.js";
+import { PolicyEvaluationStatus } from "azure-devops-node-api/interfaces/PolicyInterfaces.js";
 import { client, createProject, createReviewWorkflow, instant, marker, start } from "./scenario-client.js";
 
 const minimumReviewers = "fa4e907d-c16b-4a4c-9dfa-4906e5d171dd";
@@ -102,21 +103,90 @@ test("policy configurations outside the served subset are refused", { timeout: 3
   assert.equal((await send(devOps, "Missing Sandbox", "", "GET")).status, 404);
 });
 
-test("a pull request that an enabled blocking configuration applies to isn't completed", { timeout: 30000 }, async t => {
-  const { api, policy, project } = await setup(t);
-  const { repository: { id }, pullRequestId } = await createReviewWorkflow(api, project, {
+async function createdPullRequest(t) {
+  const context = await setup(t);
+  const created = await createReviewWorkflow(context.api, context.project, {
     repository: { name: "created" },
     pullRequest: { title: "Created", sourceRefName: "refs/heads/topic", targetRefName: "refs/heads/main",
-      reviewers: [{ id: "reviewer-one", displayName: "Riley Reviewer", vote: 0 }] },
+      reviewers: [{ id: "reviewer-one", displayName: "Riley Reviewer", vote: 0 }, { id: "reviewer-two", displayName: "Rowan Reviewer", vote: 0 }] },
   });
-  const git = await api.getGitApi();
-  const blocking = { ...reviewers(), settings: { ...reviewers().settings, scope: [{ repositoryId: id, refName: "refs/heads/main", matchKind: "exact" }] } };
-  const { id: configurationId } = await policy.createPolicyConfiguration(blocking, project);
-  const commitId = (await git.getPullRequest(id, pullRequestId, project)).lastMergeSourceCommit.commitId;
-  const complete = () => git.updatePullRequest({ status: PullRequestStatus.Completed, lastMergeSourceCommit: { commitId } }, id, pullRequestId, project);
-  await assert.rejects(complete(), { statusCode: 501 });
-  assert.equal((await git.getPullRequest(id, pullRequestId, project)).status, PullRequestStatus.Active);
+  const { repository: { id }, pullRequestId } = created;
+  const git = await context.api.getGitApi();
+  const artifact = `vstfs:///CodeReview/CodeReviewId/${context.project}/${pullRequestId}`;
+  return {
+    ...context, git, created, id, pullRequestId,
+    scope: [{ repositoryId: id, refName: "refs/heads/main", matchKind: "exact" }],
+    evaluations: all => context.policy.getPolicyEvaluations(context.project, artifact, all),
+    post: (state, name = "build", genre = "ci") => git.createPullRequestStatus({ state, context: { name, genre } }, id, pullRequestId, context.project),
+    vote: (reviewer, vote) => git.createPullRequestReviewer({ id: reviewer, vote }, id, pullRequestId, reviewer, context.project),
+    complete: commitId => git.updatePullRequest({ status: PullRequestStatus.Completed, lastMergeSourceCommit: { commitId } }, id, pullRequestId, context.project),
+  };
+}
 
-  await policy.updatePolicyConfiguration({ ...blocking, isBlocking: false }, project, configurationId);
-  assert.equal((await complete()).status, PullRequestStatus.Completed);
+test("a pull request created through the API is evaluated against the configurations that apply to it", { timeout: 30000 }, async t => {
+  const { policy, project, created, scope, evaluations, post, vote } = await createdPullRequest(t);
+  const { Queued, Approved, Rejected, NotApplicable } = PolicyEvaluationStatus;
+  const required = await policy.createPolicyConfiguration({ ...reviewers(2), settings: { ...reviewers(2).settings, scope } }, project);
+  const build = await policy.createPolicyConfiguration({ ...check, isBlocking: true }, project);
+  const lint = await policy.createPolicyConfiguration({ ...check, settings: { ...check.settings, statusName: "lint", policyApplicability: 1 } }, project);
+  await policy.createPolicyConfiguration({ ...check, isEnabled: false }, project);
+  await policy.createPolicyConfiguration({ ...check, settings: { ...check.settings, scope: [{ ...scope[0], refName: "refs/heads/release" }] } }, project);
+  await policy.createPolicyConfiguration({ ...check, settings: { ...check.settings, scope: [{ ...scope[0], repositoryId: "10000000-0000-4000-8000-000000000009" }] } }, project);
+  const states = async all => (await evaluations(all)).map(({ configuration, status }) => [configuration.id, status]);
+
+  const [first] = await evaluations(true);
+  assert.equal(first.artifactId, `vstfs:///CodeReview/CodeReviewId/${project}/${created.pullRequestId}`);
+  assert.match(first.evaluationId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.deepEqual(first.configuration, required);
+  assert.deepEqual(await states(true), [[required.id, Queued], [build.id, Queued], [lint.id, NotApplicable]]);
+  assert.deepEqual(await states(), [[required.id, Queued], [build.id, Queued]]);
+
+  await post(GitStatusState.Pending);
+  await post(GitStatusState.Succeeded, "lint");
+  assert.deepEqual(await states(), [[required.id, Queued], [build.id, Queued], [lint.id, Approved]]);
+  await post(GitStatusState.Succeeded, "build", "other");
+  assert.deepEqual((await states())[1], [build.id, Queued]);
+  await post(GitStatusState.Succeeded);
+  assert.deepEqual((await states())[1], [build.id, Approved]);
+  await post(GitStatusState.Failed);
+  assert.deepEqual((await states())[1], [build.id, Rejected]);
+  await post(GitStatusState.Succeeded);
+  await post(GitStatusState.Error);
+  assert.deepEqual((await states())[1], [build.id, Rejected]);
+  await post(GitStatusState.NotApplicable);
+  assert.deepEqual(await states(), [[required.id, Queued], [lint.id, Approved]]);
+
+  await vote(created.createdBy.id, 10);
+  await vote("reviewer-one", 10);
+  assert.deepEqual((await states())[0], [required.id, Queued]);
+  await vote("reviewer-two", 5);
+  assert.deepEqual((await states())[0], [required.id, Approved]);
+  await vote("reviewer-two", -5);
+  assert.deepEqual((await states())[0], [required.id, Rejected]);
+  const allowing = { ...required, settings: { ...required.settings, allowDownvotes: true } };
+  await policy.updatePolicyConfiguration(allowing, project, required.id);
+  assert.deepEqual((await states())[0], [required.id, Queued]);
+  await policy.updatePolicyConfiguration({ ...allowing, settings: { ...allowing.settings, creatorVoteCounts: true } }, project, required.id);
+  assert.deepEqual((await states())[0], [required.id, Approved]);
+  assert.equal((await evaluations())[0].evaluationId, first.evaluationId);
+});
+
+test("a pull request isn't completed until its blocking policies are approved", { timeout: 30000 }, async t => {
+  const { git, policy, project, created, id, pullRequestId, scope, post, vote, complete } = await createdPullRequest(t);
+  const target = async () => (await git.getRefs(id, project, "heads/main"))[0].objectId;
+  const before = await target();
+  const refused = { statusCode: 409, message: /blocking branch policy/ };
+  await policy.createPolicyConfiguration({ ...reviewers(1), settings: { ...reviewers(1).settings, scope } }, project);
+  await policy.createPolicyConfiguration({ ...check, isBlocking: true }, project);
+  await policy.createPolicyConfiguration({ ...check, settings: { ...check.settings, statusName: "lint" } }, project);
+  const commitId = created.lastMergeSourceCommit.commitId;
+  await assert.rejects(complete(commitId), refused);
+  await vote("reviewer-one", 10);
+  await post(GitStatusState.Failed);
+  await assert.rejects(complete(commitId), refused);
+  assert.equal((await git.getPullRequest(id, pullRequestId, project)).status, PullRequestStatus.Active);
+  assert.equal(await target(), before);
+
+  await post(GitStatusState.Succeeded);
+  assert.equal((await complete(commitId)).status, PullRequestStatus.Completed);
 });

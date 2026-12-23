@@ -118,11 +118,14 @@ struct Scenario {
     project: Value,
     actor: Value,
     pull_request: Value,
-    /// The imported fixture's evidence, or none for a pull request created through the API.
+    /// The imported fixture's evidence, or, for a pull request created through the API, the
+    /// statuses posted to it, if any.
     evidence: Option<Evidence>,
     /// The iterations of a pull request created through the API, one for its creation and one for
     /// each later source head. An imported fixture's iterations are in its evidence.
     iterations: Vec<Value>,
+    /// Whether a fixture created the pull request, rather than the API.
+    imported: bool,
     threads: Vec<Value>,
     notifications: Vec<Value>,
 }
@@ -269,6 +272,7 @@ impl Scenarios {
             pull_request,
             evidence: Some(evidence),
             iterations: Vec::new(),
+            imported: true,
             threads: Vec::new(),
             notifications: Vec::new(),
         };
@@ -445,6 +449,7 @@ impl Scenarios {
                 pull_request: pull_request.clone(),
                 evidence: None,
                 iterations: vec![first.clone()],
+                imported: false,
                 threads: Vec::new(),
                 notifications: Vec::new(),
             };
@@ -549,7 +554,7 @@ impl Scenarios {
         let mut repositories: Vec<Value> = Vec::new();
         for (_key, item) in self.store.snapshot().iter() {
             let repository = &item.value.pull_request["repository"];
-            if item.value.evidence.is_some()
+            if item.value.imported
                 && in_project(&item.value, call)
                 && !repositories
                     .iter()
@@ -673,8 +678,10 @@ impl Scenarios {
         }
     }
 
-    /// Lists the seeded policy evaluations on one pull request artifact in the project.
-    pub(crate) fn evaluations(&self, call: &Call<'_>) -> Response {
+    /// Lists the policy evaluations on one pull request artifact in the project: the seeded ones
+    /// of an imported pull request, or, for one created through the API, the ones the project's
+    /// policy configurations give it.
+    pub(crate) fn evaluations(&self, policies: &Policies, call: &Call<'_>) -> Response {
         let artifact = match decoded_query(call, "artifactId") {
             Ok(Some(artifact)) => artifact,
             Ok(None) => {
@@ -696,12 +703,19 @@ impl Scenarios {
             in_project(&item.value, call)
                 && artifact == format!("vstfs:///CodeReview/CodeReviewId/{project}/{number}")
         });
-        let values: Vec<&Value> = match (matches.next(), matches.next()) {
-            (Some((_key, item)), None) => item
+        let values: Vec<Value> = match (matches.next(), matches.next()) {
+            (Some((_key, item)), None) if item.value.imported => item
                 .value
                 .evidence
                 .iter()
                 .flat_map(|evidence| evidence.evaluations(&artifact, include_not_applicable))
+                .cloned()
+                .collect(),
+            (Some((_key, item)), None) => evaluate(policies, &item.value, call)
+                .into_iter()
+                .filter(|evaluation| {
+                    include_not_applicable || evaluation["status"] != "notApplicable"
+                })
                 .collect(),
             (None, _) => Vec::new(),
             (Some(_), Some(_)) => {
@@ -880,14 +894,11 @@ impl Scenarios {
         if scenario.pull_request["status"] != "completed" {
             return Ok(scenario.pull_request.clone());
         }
-        if services
-            .policies
-            .applicable(call, &scenario.pull_request)
-            .iter()
-            .any(|configuration| configuration["isBlocking"] == true)
-        {
-            return Err(unsupported(
-                "The double doesn't evaluate branch policies, so it doesn't complete a pull request that an enabled blocking policy configuration applies to.",
+        if !scenario.imported && !policies_pass(services.policies, scenario, call) {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "PullRequestPoliciesNotMet",
+                "A blocking branch policy of this pull request isn't approved, so it can't be completed.",
             ));
         }
         if merged.is_none() {
@@ -918,18 +929,15 @@ impl Scenarios {
         Ok(scenario.pull_request.clone())
     }
 
-    /// Posts a status to, or removes statuses from, an imported pull request's evidence.
+    /// Posts a status to, or removes statuses from, the pull request's evidence.
     fn statuses(
         &self,
         scenario: &mut Scenario,
         call: &Call<'_>,
         input: Value,
     ) -> Result<Value, Response> {
-        let Some(evidence) = scenario.evidence.as_mut() else {
-            return Err(unsupported(
-                "Statuses are written only on imported pull requests, and this one was created through the API.",
-            ));
-        };
+        let iterations = scenario.iterations().to_vec();
+        let evidence = scenario.evidence.get_or_insert_with(Evidence::default);
         if call.route == "devops.statuses.update" {
             evidence.remove_statuses(&input)?;
             return Ok(Value::Null);
@@ -941,7 +949,7 @@ impl Scenarios {
             display_name: actor["displayName"].as_str().unwrap_or_default().to_owned(),
             unique_name: actor["uniqueName"].as_str().map(str::to_owned),
         };
-        evidence.add_status(input, created_by, &now)
+        evidence.add_status(input, created_by, &iterations, &now)
     }
 
     /// Creates or updates a thread, or adds or edits one of its comments.
@@ -1015,9 +1023,10 @@ impl Scenarios {
 impl Scenario {
     /// The fixture's seeded iterations, or those of a pull request created through the API.
     fn iterations(&self) -> &[Value] {
-        self.evidence
-            .as_ref()
-            .map_or(&self.iterations, |evidence| &evidence.iterations)
+        match (self.imported, &self.evidence) {
+            (true, Some(evidence)) => &evidence.iterations,
+            _ => &self.iterations,
+        }
     }
 }
 
@@ -1151,6 +1160,28 @@ fn new_comment(id: usize, content: &Value, author: &Value, now: &str) -> Value {
     json!({
         "id": id, "parentCommentId": 0, "commentType": "text", "content": content,
         "author": author, "publishedDate": now, "lastUpdatedDate": now,
+    })
+}
+
+/// The policy evaluations that the project's configurations give a pull request created through
+/// the API, from its current reviewers and statuses.
+fn evaluate(policies: &Policies, scenario: &Scenario, call: &Call<'_>) -> Vec<Value> {
+    let statuses = scenario
+        .evidence
+        .as_ref()
+        .map_or(&[][..], |evidence| &evidence.statuses);
+    policies.evaluate(call, &scenario.pull_request, statuses)
+}
+
+/// Whether every blocking evaluation of a pull request created through the API is approved or
+/// doesn't apply.
+fn policies_pass(policies: &Policies, scenario: &Scenario, call: &Call<'_>) -> bool {
+    evaluate(policies, scenario, call).iter().all(|evaluation| {
+        evaluation["configuration"]["isBlocking"] != true
+            || matches!(
+                evaluation["status"].as_str(),
+                Some("approved" | "notApplicable")
+            )
     })
 }
 
@@ -1495,6 +1526,7 @@ mod tests {
                 "repository": {"id": "repository", "name": "review-demo"}}),
             evidence: None,
             iterations: Vec::new(),
+            imported: true,
             threads: Vec::new(),
             notifications: Vec::new(),
         }

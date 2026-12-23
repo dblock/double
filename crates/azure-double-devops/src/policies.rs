@@ -8,7 +8,7 @@ use azure_double_provider::{Bytes, Call, Response};
 use azure_double_state::{Precondition, Store};
 use serde_json::{Map, Value, json};
 
-use crate::commits::invalid;
+use crate::commits::{hash, invalid};
 use crate::git::actor;
 use crate::protocol::{
     decoded_query, error, identifier, input, json_response, organization_url, service_time,
@@ -119,6 +119,45 @@ impl Policies {
                     })
         })
         .collect()
+    }
+
+    /// The evaluations of a pull request created through the API in the call's project, which
+    /// holds `statuses`: one per [applicable](Self::applicable) configuration. Each evaluation
+    /// follows the pull request's current reviewers and statuses, so a vote or a status changes
+    /// it at once.
+    pub(crate) fn evaluate(
+        &self,
+        call: &Call<'_>,
+        pull_request: &Value,
+        statuses: &[Value],
+    ) -> Vec<Value> {
+        let organization = call.param("organization").expect("organization");
+        let project = call.param("projectId").expect("project");
+        let repository = pull_request["repository"]["id"]
+            .as_str()
+            .unwrap_or_default();
+        let number = &pull_request["pullRequestId"];
+        self.applicable(call, pull_request)
+            .into_iter()
+            .map(|configuration| {
+                let settings = &configuration["settings"];
+                let status = if configuration["type"]["id"] == MINIMUM_REVIEWERS {
+                    reviewers_status(settings, pull_request)
+                } else {
+                    status_status(settings, statuses)
+                };
+                let id = evaluation_id(&format!(
+                    "{organization}/{project}/{repository}/{number}/{}",
+                    configuration["id"]
+                ));
+                json!({
+                    "evaluationId": id,
+                    "artifactId": format!("vstfs:///CodeReview/CodeReviewId/{project}/{number}"),
+                    "status": status,
+                    "configuration": with_url(configuration, call),
+                })
+            })
+            .collect()
     }
 
     /// The configurations of the project that aren't deleted, by ID.
@@ -263,6 +302,67 @@ impl Policies {
             }
         }
     }
+}
+
+/// How a minimum-reviewer configuration evaluates: rejected while a reviewer votes to wait or
+/// reject, unless the settings allow downvotes; approved once enough reviewers approve, with or
+/// without suggestions, counting the creator only when `creatorVoteCounts` allows it; queued
+/// otherwise.
+fn reviewers_status(settings: &Value, pull_request: &Value) -> &'static str {
+    let reviewers = pull_request["reviewers"]
+        .as_array()
+        .expect("stored reviewers");
+    let vote = |reviewer: &Value| reviewer["vote"].as_i64().unwrap_or_default();
+    if settings["allowDownvotes"] != true && reviewers.iter().any(|reviewer| vote(reviewer) < 0) {
+        return "rejected";
+    }
+    let creator = &pull_request["createdBy"]["id"];
+    let approvals = reviewers
+        .iter()
+        .filter(|reviewer| settings["creatorVoteCounts"] == true || reviewer["id"] != *creator)
+        .filter(|reviewer| vote(reviewer) >= 5)
+        .count();
+    let minimum = settings["minimumApproverCount"]
+        .as_u64()
+        .expect("a stored minimum is a positive count");
+    if u64::try_from(approvals).is_ok_and(|approvals| approvals >= minimum) {
+        "approved"
+    } else {
+        "queued"
+    }
+}
+
+/// How a Status configuration evaluates from the latest status whose context name and genre match
+/// its `statusName` and `statusGenre`: approved when it succeeded, not applicable when it says so
+/// or, for a conditional policy, when none is posted, rejected when it failed or reported an
+/// error, and queued otherwise.
+fn status_status(settings: &Value, statuses: &[Value]) -> &'static str {
+    let genre = settings["statusGenre"].as_str().unwrap_or_default();
+    let latest = statuses.iter().rev().find(|status| {
+        status["context"]["name"] == settings["statusName"]
+            && status["context"]["genre"].as_str().unwrap_or_default() == genre
+    });
+    match latest.and_then(|status| status["state"].as_str()) {
+        Some("succeeded") => "approved",
+        Some("notApplicable") => "notApplicable",
+        Some("failed" | "error") => "rejected",
+        None if settings["policyApplicability"] == 1 => "notApplicable",
+        _ => "queued",
+    }
+}
+
+/// A GUID-shaped evaluation ID that `seed` fixes, so a pull request keeps one evaluation per
+/// configuration.
+fn evaluation_id(seed: &str) -> String {
+    let hex = hash("evaluation", seed.as_bytes());
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
 }
 
 fn prefix(call: &Call<'_>) -> String {

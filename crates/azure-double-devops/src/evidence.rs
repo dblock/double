@@ -288,11 +288,12 @@ impl Evidence {
     }
 
     /// Appends the status a client posts, numbered one more than the highest status ID the pull
-    /// request holds, and returns it.
+    /// request holds, and returns it. An `iterationId` must name one of `iterations`.
     pub(crate) fn add_status(
         &mut self,
         input: Value,
         created_by: Identity,
+        iterations: &[Value],
         now: &str,
     ) -> Result<Value, Response> {
         let unknown = |value: &Value, known: &[&str]| {
@@ -328,8 +329,7 @@ impl Evidence {
             creation_date: Some(now.to_owned()),
             updated_date: Some(now.to_owned()),
         };
-        let ids: Vec<u32> = self
-            .iterations
+        let ids: Vec<u32> = iterations
             .iter()
             .filter_map(|iteration| u32::try_from(iteration["id"].as_u64()?).ok())
             .collect();

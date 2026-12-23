@@ -164,7 +164,7 @@ impl DevOps {
             "devops.gitLocations" => protocol::git_locations(),
             "devops.policyLocations" => protocol::policy_locations(),
             "devops.pullRequest.byId" => self.scenarios.by_id(call),
-            "devops.evaluations.list" => self.scenarios.evaluations(call),
+            "devops.evaluations.list" => self.scenarios.evaluations(&self.policies, call),
             "devops.resourceAreas" => protocol::resource_areas(call),
             route if route.starts_with("devops.pipelines.") => self.pipelines.handle(call),
             route if route.starts_with("devops.policyConfiguration") => {
