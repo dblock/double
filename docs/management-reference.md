@@ -17,6 +17,7 @@ command takes each field as an option, prints text by default, and prints the AP
 | `azure-double devops scenario show` | `GET /api/management/devops/scenarios/{organization}/{projectId}/{repositoryId}/{pullRequestId}` | no |
 | `azure-double devops extension install` | `POST /api/management/devops/extensions/{organization}` | yes |
 | `azure-double devops extension list` | `GET /api/management/devops/extensions/{organization}` | no |
+| `azure-double devops extension-feature set` | `PUT /api/management/devops/extensions/{organization}/{publisherId}/{extensionId}/projects/{projectId}/features/{featureId}` | yes |
 | `azure-double devops job queue` | `POST /api/management/devops/jobs/{organization}` | yes |
 | `azure-double devops job show` | `GET /api/management/devops/jobs/{organization}/{requestId}` | no |
 | `azure-double devops task install` | `POST /api/management/devops/tasks/{organization}` | yes |
@@ -117,10 +118,12 @@ Returns one JSON object with these fields, and its `etag` if it has a version:
 | `extensionId` | string | The extension ID. |
 | `version` | string | The packaged version. |
 | `displayName` | string | The extension's display name. |
-| `contributionId` | string | The qualified PR tab contribution ID. |
-| `tabName` | string | The PR tab's label. |
+| `contributionId` | string | The first qualified PR tab contribution ID, when present. |
+| `tabName` | string | The first PR tab's label, when present. |
 | `baseUri` | string | The local base URL for the original packaged assets. |
-| `uri` | string | The local tab URL. |
+| `uri` | string | The first local PR tab URL, when present. |
+| `scopes` | array | The scope declared by the extension. |
+| `contributions` | array | The supported local contributions and their asset URLs. |
 
 ## `azure-double devops extension list`
 
@@ -141,10 +144,35 @@ Returns a JSON array of objects with these fields, each with its `etag` if it ha
 | `extensionId` | string | The extension ID. |
 | `version` | string | The packaged version. |
 | `displayName` | string | The extension's display name. |
-| `contributionId` | string | The qualified PR tab contribution ID. |
-| `tabName` | string | The PR tab's label. |
+| `contributionId` | string | The first qualified PR tab contribution ID, when present. |
+| `tabName` | string | The first PR tab's label, when present. |
 | `baseUri` | string | The local base URL for the original packaged assets. |
-| `uri` | string | The local tab URL. |
+| `uri` | string | The first local PR tab URL, when present. |
+| `scopes` | array | The scope declared by the extension. |
+| `contributions` | array | The supported local contributions and their asset URLs. |
+
+## `azure-double devops extension-feature set`
+
+Set an installed local project feature.
+
+- Request: `PUT /api/management/devops/extensions/{organization}/{publisherId}/{extensionId}/projects/{projectId}/features/{featureId}`
+- Changes state: yes
+- Version check: none. A request that sends `If-Match` gets `400 InvalidInput`.
+
+| Option | Field | Sent in | Type | Required | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--organization <text>` | `organization` | path | string | yes | The local Azure DevOps organization. |
+| `--publisher-id <text>` | `publisherId` | path | string | yes | The installed VSIX publisher. |
+| `--extension-id <text>` | `extensionId` | path | string | yes | The installed extension ID. |
+| `--project-id <text>` | `projectId` | path | string | yes | The local project ID. |
+| `--feature-id <text>` | `featureId` | path | string | yes | The fully qualified feature contribution ID. |
+| `--enabled <true\|false>` | `enabled` | body | boolean | yes | Whether the installed feature is enabled for this project. |
+
+Returns one JSON object with these fields, and its `etag` if it has a version:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `enabled` | boolean | Whether the installed feature is enabled for this project. |
 
 ## `azure-double devops job queue`
 

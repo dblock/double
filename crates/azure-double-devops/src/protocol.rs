@@ -65,7 +65,8 @@ fn decoded_name(name: &str) -> std::borrow::Cow<'_, str> {
     percent_encoding::percent_decode_str(name).decode_utf8_lossy()
 }
 
-/// Accepts the fictional marker as a bearer token or as the Basic password.
+/// Accepts the full-access local marker as a bearer token or as the Basic password.
+/// The read-only marker is for bearer requests from trusted local extensions.
 pub(crate) fn authorize(call: &Call<'_>) -> Result<(), Response> {
     let authorization = call
         .request
@@ -77,6 +78,17 @@ pub(crate) fn authorize(call: &Call<'_>) -> Result<(), Response> {
         || basic_marker(authorization, "azure-double-local")
     {
         return Ok(());
+    }
+    if authorization == "Bearer azure-double-local-read" {
+        return if matches!(*call.request.method(), Method::GET | Method::OPTIONS) {
+            Ok(())
+        } else {
+            Err(error(
+                StatusCode::FORBIDDEN,
+                "ReadOnlyLocalMarker",
+                "The fictional read-only extension marker does not allow writes.",
+            ))
+        };
     }
     Err(error(
         StatusCode::UNAUTHORIZED,

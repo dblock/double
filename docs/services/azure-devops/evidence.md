@@ -22,7 +22,7 @@ These local tests don't establish project-name validation, duplicate-name error 
 
 ## Verify the browser workflow
 
-The [portal management test](../../../portal/tests/management/devops.test.mjs) installs the synthetic VSIX in the portal, runs its tab script on the local DevOps listener, and reopens the tab after reload. After building Azure Double, restoring the portal's pinned packages, run `node --test portal/tests/management/devops.test.mjs` from the repository root.
+The [portal management suite][portal-suite] installs a fictional write-scope VSIX in the portal, runs its tab script on the local DevOps listener, and reopens the tab after reload. A second fictional package bundles the unchanged SDK pinned in the portal and exercises the cases in the [extension behavior matrix](#extension-behavior-matrix). Build Azure Double, restore the portal's pinned packages, then run `node --test portal/tests/management/devops.test.mjs` from the repository root. Set `AZURE_DOUBLE` to select an executable outside the default debug build.
 
 The opt-in [genuine-package browser scenario](../../../tests/clients/azure-devops/extension.test.js) uses the released Node client to create its project, repository, commits, PR, and three assigned reviewers. Its [setup helper](../../../tests/clients/azure-devops/scenario-client.js) uses the sample document for fictional names, branch names, and votes, not for import. The test verifies the repository and commit ancestry through the SDK before installing the genuine VSIX through the UI.
 
@@ -33,6 +33,31 @@ Build the executable and restore the client project's pinned dependencies first.
 To retake the [extension demo](extensions.md#watch-the-demo), use this recording. Crop to the portal content and trim the loading frames. Leave the selected package, installed state, **Reviewers** tab, confirmation, and reloaded result on screen for about three seconds each. Use FFmpeg to add the numbered callouts for the three controls and convert the result to a GIF. Check that the GIF contains only fictional data before sharing it. Keep raw captures out of Git.
 
 The test starts and stops its own server and browser. Its browser-level outbound-request check is not a container network boundary. A native browser recording establishes this local workflow only, not live Azure DevOps behavior or isolated-container acceptance.
+
+## Extension Behavior Matrix
+
+The [portal suite][portal-suite] runs a fictional package through the released [Azure DevOps Extension SDK 5.0.0][extension-sdk]. The pinned manifest examples establish the contribution shapes, not fidelity with the live host. The original run failed at `400 InvalidVsix` before any read-scope view opened. The passing run exercises the supported browser behavior below. The local management operations and access markers model test controls, not Azure contracts.
+
+| Behavior | Status and Client Evidence | Source |
+|---|---|---|
+| Install read-only packages with PR tabs, Repos and settings hubs | Tested: SDK 5.0.0 in all three views; manifest unit tests reject unsupported placement and a write-scope hub. | [PR tab][pr-tab], [contribution targets][targets], [settings hub][settings-hub] |
+| Scope navigation and project or repository lookup to the active view | Tested: SDK 5.0.0 gets local route IDs, query parameters, and context. Matching live Azure route IDs is out of scope. | [`IPageRoute`][page-route], [SDK 5.0.0][extension-sdk] |
+| Serve nested addressable assets | Tested with SDK 5.0.0 and HTTP: bundled script and CSS load; CSS, SVG, and WOFF2 responses preserve MIME type and bytes; undeclared or cross-organization files return `404`. The suite does not render packaged fonts. | [VSIX manifest files][manifest-files] |
+| Issue separate read and write markers | Tested: SDK 5.0.0 receives the read marker, and HTTP accepts a PR read and refuses a thread write with it. Request Review 0.1.1 exercises the existing write marker. Real authorization is out of scope. | [Azure DevOps scopes][scopes], [local marker contract](extensions.md#supported-local-packages) |
+| Toggle a declared project feature and apply its constraint | Tested: the local CLI updates the feature, the portal reads the result in a PR, and gated controls remain absent in another project. An unsupported override returns `400` without installing the package. | [Feature constraint and override examples][feature-sample], [local feature operation](operations.md#local-extension-hosting) |
+| Call a registered PR action and display a message | Tested: SDK 5.0.0 invokes `execute`, displays a title and message, restores focus on Escape even while the action is pending, and removes the iframe when it finishes. Confirmations, callbacks, and the sample's browser `alert` are unsupported. | [Registered PR action][action-sample], [message dialog options][dialog-options] |
+
+[portal-suite]: ../../../portal/tests/management/devops.test.mjs
+[extension-sdk]: https://www.npmjs.com/package/azure-devops-extension-sdk/v/5.0.0
+[pr-tab]: https://github.com/microsoft/azure-devops-extension-sample/blob/a2dc4806055e3ea08fab8402da64b48a4e8a8a60/src/Samples/pr-tabs/pr-tabs.json
+[targets]: https://learn.microsoft.com/en-us/azure/devops/extend/reference/targets/overview?view=azure-devops
+[settings-hub]: https://github.com/microsoft/azure-devops-extension-sample/blob/a2dc4806055e3ea08fab8402da64b48a4e8a8a60/src/Samples/project-admin-hub-group/project-admin-hub-group.json
+[page-route]: https://learn.microsoft.com/en-us/javascript/api/azure-devops-extension-api/ipageroute
+[manifest-files]: https://learn.microsoft.com/en-us/azure/devops/extend/develop/manifest?view=azure-devops#files
+[scopes]: https://learn.microsoft.com/en-us/azure/devops/integrate/get-started/authentication/oauth?view=azure-devops#scopes
+[feature-sample]: https://github.com/microsoft/azure-devops-extension-sample/blob/a2dc4806055e3ea08fab8402da64b48a4e8a8a60/src/Examples/Feature/Feature.json
+[action-sample]: https://github.com/microsoft/azure-devops-extension-sample/blob/a2dc4806055e3ea08fab8402da64b48a4e8a8a60/src/Samples/pull-request-action-menu/pull-request-action-menu.json
+[dialog-options]: https://learn.microsoft.com/en-us/javascript/api/azure-devops-extension-api/imessagedialogoptions
 
 ## What the dependencies do
 

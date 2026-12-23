@@ -17,6 +17,7 @@
   "devDependencies": {
     "axe-core": "4.11.3",
     "esbuild": "0.28.1",
+    "fflate": "0.8.4",
     "playwright-core": "1.65.2"
   }
 }

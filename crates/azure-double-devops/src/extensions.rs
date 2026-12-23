@@ -12,7 +12,12 @@ use azure_double_state::{Precondition, Store};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
+use crate::projects::Projects;
 use crate::protocol::{error, origin};
+
+mod manifest;
+
+use manifest::{Contribution, Placement, Scope};
 
 const ARCHIVE_LIMIT: usize = 8 * 1024 * 1024;
 const FILE_LIMIT: usize = 4 * 1024 * 1024;
@@ -84,14 +89,14 @@ pub(crate) fn operation() -> Operation {
             Field {
                 name: "contributionId",
                 kind: Kind::Text,
-                required: true,
-                summary: "The qualified PR tab contribution ID.",
+                required: false,
+                summary: "The first qualified PR tab contribution ID, when present.",
             },
             Field {
                 name: "tabName",
                 kind: Kind::Text,
-                required: true,
-                summary: "The PR tab's label.",
+                required: false,
+                summary: "The first PR tab's label, when present.",
             },
             Field {
                 name: "baseUri",
@@ -102,16 +107,80 @@ pub(crate) fn operation() -> Operation {
             Field {
                 name: "uri",
                 kind: Kind::Text,
+                required: false,
+                summary: "The first local PR tab URL, when present.",
+            },
+            Field {
+                name: "scopes",
+                kind: Kind::List,
                 required: true,
-                summary: "The local tab URL.",
+                summary: "The scope declared by the extension.",
+            },
+            Field {
+                name: "contributions",
+                kind: Kind::List,
+                required: true,
+                summary: "The supported local contributions and their asset URLs.",
             },
         ]),
+    }
+}
+
+pub(crate) fn feature_operation() -> Operation {
+    const ENABLED: Field = Field {
+        name: "enabled",
+        kind: Kind::Boolean,
+        required: true,
+        summary: "Whether the installed feature is enabled for this project.",
+    };
+    Operation {
+        id: "devops.extension-feature.set",
+        noun: "devops extension-feature",
+        verb: "set",
+        summary: "Set an installed local project feature.",
+        method: Method::PUT,
+        path: "/devops/extensions/{organization}/{publisherId}/{extensionId}/projects/{projectId}/features/{featureId}",
+        input: &[
+            Field {
+                name: "organization",
+                kind: Kind::Text,
+                required: true,
+                summary: "The local Azure DevOps organization.",
+            },
+            Field {
+                name: "publisherId",
+                kind: Kind::Text,
+                required: true,
+                summary: "The installed VSIX publisher.",
+            },
+            Field {
+                name: "extensionId",
+                kind: Kind::Text,
+                required: true,
+                summary: "The installed extension ID.",
+            },
+            Field {
+                name: "projectId",
+                kind: Kind::Text,
+                required: true,
+                summary: "The local project ID.",
+            },
+            Field {
+                name: "featureId",
+                kind: Kind::Text,
+                required: true,
+                summary: "The fully qualified feature contribution ID.",
+            },
+            ENABLED,
+        ],
+        output: Output::Item(&[ENABLED]),
     }
 }
 
 #[derive(Debug)]
 pub(crate) struct Extensions {
     store: Store<Installed>,
+    features: Store<bool>,
 }
 
 #[cfg(test)]
@@ -163,7 +232,7 @@ mod tests {
             <Identity Publisher="demo" Id="review" Version="0.1.0"/>
             <DisplayName>Review</DisplayName></Metadata><Assets>
             <Asset Addressable="true" Path="dist/tab.html"/>
-            <Asset Addressable="true" Path="dist/nested/script.js"/>
+            <Asset Addressable="true" Path="dist/nested/deep/script.js"/>
             </Assets></PackageManifest>"#;
         let manifest = serde_json::json!({
             "manifestVersion": 1, "scopes": ["vso.code_write"], "contributionTypes": [],
@@ -177,8 +246,11 @@ mod tests {
         let files: [(&str, &[u8]); 4] = [
             ("extension.vsixmanifest", xml),
             ("extension.vsomanifest", manifest.as_bytes()),
-            ("dist/tab.html", b"<script src='nested/script.js'></script>"),
-            ("dist/nested/script.js", b"void 0;"),
+            (
+                "dist/tab.html",
+                b"<script src='nested/deep/script.js'></script>",
+            ),
+            ("dist/nested/deep/script.js", b"void 0;"),
         ];
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (path, body) in files {
@@ -191,7 +263,7 @@ mod tests {
         assert!(
             read_archive(&bytes)
                 .unwrap_err()
-                .contains("Addressable assets must be one folder and a filename")
+                .contains("Addressable assets must have at most three")
         );
     }
 }
@@ -202,9 +274,8 @@ struct Installed {
     id: String,
     version: String,
     name: String,
-    contribution_id: String,
-    tab_name: String,
-    tab_uri: String,
+    scope: Scope,
+    contributions: Vec<Contribution>,
     assets: BTreeMap<String, Bytes>,
 }
 
@@ -212,13 +283,17 @@ impl Extensions {
     pub(crate) fn new() -> Self {
         Self {
             store: Store::new(),
+            features: Store::new(),
         }
     }
 
-    pub(crate) fn list(&self, call: &Call<'_>) -> Value {
+    pub(crate) fn project_extensions(&self, call: &Call<'_>) -> Value {
         let organization = call
             .param("organization")
             .expect("the route captures organization");
+        let project = call
+            .param("projectId")
+            .expect("the route captures projectId");
         let entries: Vec<_> = self
             .store
             .snapshot()
@@ -226,9 +301,66 @@ impl Extensions {
             .filter(|(key, item)| {
                 *key == store_key(organization, &item.value.publisher, &item.value.id)
             })
-            .map(|(_, item)| item.value.metadata(call.origins, organization))
+            .map(|(_, item)| {
+                let mut metadata = item.value.metadata(call.origins, organization);
+                let features = metadata["contributions"]
+                    .as_array_mut()
+                    .expect("contributions are an array");
+                for feature in features.iter_mut().filter(|item| item["kind"] == "feature") {
+                    let id = feature["id"].as_str().expect("feature ID");
+                    let key = feature_key(organization, &item.value, project, id);
+                    feature["enabled"] =
+                        json!(self.features.get(&key).is_some_and(|entry| *entry.value));
+                }
+                metadata
+            })
             .collect();
         Value::Array(entries)
+    }
+
+    pub(crate) fn set_feature(
+        &self,
+        projects: &Projects,
+        call: &Manage<'_>,
+    ) -> Result<Reply, ManagementError> {
+        let text = |name| call.text(name).expect("management checks path input");
+        let organization = text("organization");
+        let project = text("projectId");
+        if projects.metadata(organization, project).is_none() {
+            return Err(ManagementError::new(
+                StatusCode::NOT_FOUND,
+                "ProjectNotFound",
+                "No such local project in this organization.",
+            ));
+        }
+        let key = store_key(organization, text("publisherId"), text("extensionId"));
+        let feature = text("featureId");
+        let installed = self
+            .store
+            .get(&key)
+            .filter(|installed| {
+                installed
+                    .value
+                    .contributions
+                    .iter()
+                    .any(|item| item.id == feature && item.placement == Placement::Feature)
+            })
+            .ok_or_else(|| {
+                ManagementError::new(
+                    StatusCode::NOT_FOUND,
+                    "FeatureNotFound",
+                    "No such feature in this installed local extension.",
+                )
+            })?;
+        let enabled = call.boolean("enabled").expect("management checks enabled");
+        let key = feature_key(organization, &installed.value, project, feature);
+        let _ = self.features.put(&key, enabled, Precondition::None);
+        Ok(Reply::Item(Record {
+            fields: [("enabled".to_owned(), json!(enabled))]
+                .into_iter()
+                .collect(),
+            version: None,
+        }))
     }
 
     pub(crate) fn install(&self, call: &Manage<'_>) -> Result<Reply, ManagementError> {
@@ -317,14 +449,16 @@ impl Extensions {
                 "The extension is not installed in this organization.",
             );
         };
-        let path = call.param("folder").map_or_else(
-            || parameter("asset").to_owned(),
-            |folder| format!("{folder}/{}", parameter("asset")),
-        );
+        let asset = parameter("asset");
+        let path = match (call.param("folder"), call.param("subfolder")) {
+            (Some(folder), Some(subfolder)) => format!("{folder}/{subfolder}/{asset}").into(),
+            (Some(folder), None) => format!("{folder}/{asset}").into(),
+            _ => std::borrow::Cow::Borrowed(asset),
+        };
         let Some(body) = current
             .value
             .assets
-            .get(&path)
+            .get(path.as_ref())
             .filter(|_| current.value.version == parameter("version"))
         else {
             return error(
@@ -340,10 +474,15 @@ impl Extensions {
             .to_ascii_lowercase();
         let content_type = match suffix.as_str() {
             "html" => "text/html; charset=utf-8",
-            "js" => "text/javascript; charset=utf-8",
+            "js" | "mjs" => "text/javascript; charset=utf-8",
             "css" => "text/css; charset=utf-8",
             "png" => "image/png",
             "gif" => "image/gif",
+            "svg" => "image/svg+xml",
+            "woff" => "font/woff",
+            "woff2" => "font/woff2",
+            "ttf" => "font/ttf",
+            "otf" => "font/otf",
             _ => "text/plain; charset=utf-8",
         };
         let mut response = Response::new(body.clone());
@@ -378,16 +517,37 @@ impl Installed {
             self.id,
             self.version,
         );
-        json!({
+        let mut metadata = json!({
             "publisherId": self.publisher, "extensionId": self.id, "version": self.version,
-            "displayName": self.name, "contributionId": format!("{}.{}.{}", self.publisher, self.id, self.contribution_id),
-            "tabName": self.tab_name, "baseUri": base, "uri": format!("{base}{}", self.tab_uri),
-        })
+            "displayName": self.name, "baseUri": base, "scopes": [self.scope.name()],
+            "contributions": self.contributions.iter().map(|item| item.metadata(&base)).collect::<Vec<_>>(),
+        });
+        if let Some(tab) = self
+            .contributions
+            .iter()
+            .find(|item| item.placement == Placement::Tab)
+        {
+            metadata["contributionId"] = json!(tab.id);
+            metadata["tabName"] = json!(tab.name);
+            metadata["uri"] = json!(tab.url(&base));
+        }
+        metadata
     }
 }
 
 fn store_key(organization: &str, publisher: &str, extension: &str) -> String {
     json!([organization, publisher, extension]).to_string()
+}
+
+fn feature_key(organization: &str, installed: &Installed, project: &str, feature: &str) -> String {
+    json!([
+        organization,
+        installed.publisher,
+        installed.id,
+        project,
+        feature
+    ])
+    .to_string()
 }
 
 fn segment(text: &str) -> bool {
@@ -480,33 +640,6 @@ fn read_archive(body: &[u8]) -> Result<Installed, String> {
             .ok_or("The VSIX is missing extension.vsomanifest.")?,
     )
     .map_err(|why| format!("Invalid VSIX extension JSON: {why}"))?;
-    let contributions = manifest["contributions"]
-        .as_array()
-        .ok_or("The VSIX needs one PR tab contribution.")?;
-    if manifest["manifestVersion"] != 1
-        || manifest["scopes"] != json!(["vso.code_write"])
-        || !manifest["contributionTypes"]
-            .as_array()
-            .is_some_and(Vec::is_empty)
-        || contributions.len() != 1
-        || contributions[0]["type"] != "ms.vss-web.tab"
-        || contributions[0]["targets"] != json!(["ms.vss-code-web.pr-tabs"])
-    {
-        return Err("Only manifest version 1 with vso.code_write and one ms.vss-code-web.pr-tabs web tab is supported locally.".to_owned());
-    }
-    let contribution = &contributions[0];
-    let tab_uri = contribution["properties"]["uri"]
-        .as_str()
-        .ok_or("The tab needs a local asset URI.")?;
-    if tab_uri.split('/').count() != 2
-        || !tab_uri.split('/').all(segment)
-        || !tab_uri
-            .rsplit('.')
-            .next()
-            .is_some_and(|suffix| suffix.eq_ignore_ascii_case("html"))
-    {
-        return Err("The local tab URI must be one folder and an HTML filename, without URL or traversal syntax.".to_owned());
-    }
     let mut assets = BTreeMap::new();
     for asset in document.descendants().filter(|node| {
         node.is_element()
@@ -516,8 +649,8 @@ fn read_archive(body: &[u8]) -> Result<Installed, String> {
         let path = asset
             .attribute("Path")
             .ok_or("An addressable asset has no Path.")?;
-        if path.split('/').count() > 2 || !path.split('/').all(segment) {
-            return Err("Addressable assets must be one folder and a filename at most, without URL or traversal syntax.".to_owned());
+        if !manifest::asset_path(path) {
+            return Err("Addressable assets must have at most three URL-safe path segments, without traversal.".to_owned());
         }
         assets.insert(
             path.to_owned(),
@@ -527,17 +660,9 @@ fn read_archive(body: &[u8]) -> Result<Installed, String> {
                 .clone(),
         );
     }
-    if !assets.contains_key(tab_uri) {
-        return Err("The tab HTML is missing or not addressable in the VSIX.".to_owned());
-    }
-    let contribution_id = contribution["id"]
-        .as_str()
-        .filter(|value| segment(value))
-        .ok_or("The tab needs a URL-safe contribution ID.")?;
-    let tab_name = contribution["properties"]["name"]
-        .as_str()
-        .filter(|value| !value.is_empty())
-        .ok_or("The tab needs a display name.")?;
+    let publisher = attribute("Publisher")?;
+    let id = attribute("Id")?;
+    let (scope, contributions) = manifest::parse(&manifest, &format!("{publisher}.{id}"), &assets)?;
     let name = document
         .descendants()
         .find(|node| node.is_element() && node.tag_name().name() == "DisplayName")
@@ -545,13 +670,12 @@ fn read_archive(body: &[u8]) -> Result<Installed, String> {
         .filter(|value| !value.is_empty())
         .ok_or("The VSIX needs a DisplayName.")?;
     Ok(Installed {
-        publisher: attribute("Publisher")?,
-        id: attribute("Id")?,
+        publisher,
+        id,
         version: attribute("Version")?,
         name: name.to_owned(),
-        contribution_id: contribution_id.to_owned(),
-        tab_name: tab_name.to_owned(),
-        tab_uri: tab_uri.to_owned(),
+        scope,
+        contributions,
         assets,
     })
 }
