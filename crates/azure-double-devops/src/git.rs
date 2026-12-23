@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 use crate::commits::{self, Commit, RefUpdate, ZERO};
 use crate::projects::Projects;
 use crate::protocol::{
-    decoded_query, error, input, json_response, organization_url, query, unsupported,
+    decoded_query, error, input, json_response, organization_url, project_not_found, query,
+    unsupported,
 };
 
 #[derive(Debug)]
@@ -114,11 +115,7 @@ impl Git {
         let organization = call.param("organization").expect("organization");
         let project_id = call.param("projectId").expect("project");
         let Some(project) = projects.metadata(organization, project_id) else {
-            return error(
-                StatusCode::NOT_FOUND,
-                "ProjectNotFound",
-                "No project with this ID exists in this organization.",
-            );
+            return project_not_found();
         };
         if call.request.method() == Method::GET {
             if call.route == "devops.repositories.list" {

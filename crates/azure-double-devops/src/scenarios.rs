@@ -13,7 +13,8 @@ use crate::evidence::{self, Evidence, Identity};
 use crate::git::{Git, Repository as GitRepository, repository_url};
 use crate::projects::Projects;
 use crate::protocol::{
-    decoded_query, error, identifier, json_response, organization_url, service_time, unsupported,
+    decoded_query, error, identifier, json_response, organization_url, paging, service_time,
+    unsupported,
 };
 use crate::pull_requests::{self, reviewer_index};
 
@@ -467,24 +468,43 @@ impl Scenarios {
         }
     }
 
-    /// Lists the repository's pull requests that match the search criteria, then pages them with
-    /// `$skip` and `$top`, so filtering never leaves a page short.
+    /// Lists the pull requests of the call's repository, or of its project when the route names no
+    /// repository, that match the search criteria, newest first, then pages them with `$skip` and
+    /// `$top`, so filtering never leaves a page short.
     pub(crate) fn list(&self, call: &Call<'_>) -> Response {
         let search = match Search::new(call) {
             Ok(search) => search,
             Err(response) => return response,
         };
+        let scoped = |scenario: &Scenario| {
+            if call.param("repositoryId").is_some() {
+                in_scope(scenario, call)
+            } else {
+                in_project(scenario, call)
+            }
+        };
         let snapshot = self.store.snapshot();
         let mut values: Vec<_> = snapshot
             .iter()
-            .filter(|(_key, item)| in_scope(&item.value, call) && search.matches(&item.value))
+            .filter(|(_key, item)| scoped(&item.value) && search.matches(&item.value))
             .map(|(_key, item)| item.value.pull_request.clone())
             .collect();
-        values.sort_by_key(|value| value["pullRequestId"].as_u64());
+        // Both references' samples list pull requests newest first: 22, 21, then 1.
+        values.sort_by(|left, right| {
+            right["pullRequestId"]
+                .as_u64()
+                .cmp(&left["pullRequestId"].as_u64())
+                .then_with(|| {
+                    left["repository"]["id"]
+                        .as_str()
+                        .cmp(&right["repository"]["id"].as_str())
+                })
+        });
         let values: Vec<_> = values
             .into_iter()
             .skip(search.skip)
             .take(search.top)
+            .map(listed)
             .collect();
         json_response(
             StatusCode::OK,
@@ -499,6 +519,15 @@ impl Scenarios {
             .snapshot()
             .iter()
             .any(|(_key, item)| in_scope(&item.value, call))
+    }
+
+    /// Whether an imported fixture names the call's project, which then exists without a project
+    /// created through the API.
+    pub(crate) fn holds_project(&self, call: &Call<'_>) -> bool {
+        self.store
+            .snapshot()
+            .iter()
+            .any(|(_key, item)| in_project(&item.value, call))
     }
 
     /// The repositories that imported fixtures name in the call's project, once each.
@@ -965,7 +994,11 @@ fn collection(values: &[Value]) -> Response {
 
 /// The pull request search criteria and paging this provider serves.
 struct Search {
+    statuses: &'static [&'static str],
+    repository: Option<String>,
     target: Option<String>,
+    source: Option<String>,
+    reviewer: Option<String>,
     skip: usize,
     top: usize,
 }
@@ -974,42 +1007,97 @@ impl Search {
     fn new(call: &Call<'_>) -> Result<Self, Response> {
         if decoded_query(call, "searchCriteria")?.is_some() {
             return Err(unsupported(
-                "Send search criteria as searchCriteria.status and searchCriteria.targetRefName.",
+                "Send search criteria as searchCriteria.status, searchCriteria.targetRefName and the other searchCriteria fields.",
             ));
         }
-        // The specification types the status as a name; the released client sends the
-        // PullRequestStatus number, where 1 is Active.
-        if decoded_query(call, "searchCriteria.status")?
-            .is_some_and(|status| status != "active" && status != "1")
+        if decoded_query(call, "searchCriteria.minTime")?.is_some()
+            || decoded_query(call, "searchCriteria.queryTimeRangeType")?.is_some()
         {
             return Err(unsupported(
-                "Only active pull requests are listed. Send searchCriteria.status=active or omit it.",
+                "Imported pull requests carry no creation date, so searchCriteria.minTime and searchCriteria.queryTimeRangeType aren't served.",
             ));
         }
-        let number = |name: &str| -> Result<Option<usize>, Response> {
-            decoded_query(call, name)?
-                .map(|text| {
-                    text.parse().map_err(|_invalid| {
-                        unsupported(&format!("{name} must be a non-negative integer."))
-                    })
-                })
-                .transpose()
-        };
+        if decoded_query(call, "searchCriteria.includeLinks")?.is_some_and(|links| links != "false")
+        {
+            return Err(unsupported(
+                "Pull request lists carry no _links. Send searchCriteria.includeLinks=false or omit it.",
+            ));
+        }
+        let (skip, top) = paging(call)?;
         Ok(Self {
+            statuses: statuses(decoded_query(call, "searchCriteria.status")?.as_deref())?,
+            repository: decoded_query(call, "searchCriteria.repositoryId")?,
             target: decoded_query(call, "searchCriteria.targetRefName")?,
-            skip: number("$skip")?.unwrap_or(0),
-            top: number("$top")?.unwrap_or(usize::MAX),
+            source: decoded_query(call, "searchCriteria.sourceRefName")?,
+            reviewer: decoded_query(call, "searchCriteria.reviewerId")?,
+            skip,
+            top,
         })
     }
 
     fn matches(&self, scenario: &Scenario) -> bool {
         let pull_request = &scenario.pull_request;
-        pull_request["status"] == "active"
+        let same = |criterion: &Option<String>, value: &Value| {
+            criterion.as_ref().is_none_or(|criterion| {
+                value
+                    .as_str()
+                    .is_some_and(|value| value.eq_ignore_ascii_case(criterion))
+            })
+        };
+        pull_request["status"]
+            .as_str()
+            .is_some_and(|status| self.statuses.contains(&status))
+            && same(&self.repository, &pull_request["repository"]["id"])
             && self
                 .target
                 .as_ref()
                 .is_none_or(|target| pull_request["targetRefName"] == target.as_str())
+            && self
+                .source
+                .as_ref()
+                .is_none_or(|source| pull_request["sourceRefName"] == source.as_str())
+            && self.reviewer.as_ref().is_none_or(|_reviewer| {
+                pull_request["reviewers"]
+                    .as_array()
+                    .is_some_and(|reviewers| {
+                        reviewers
+                            .iter()
+                            .any(|reviewer| same(&self.reviewer, &reviewer["id"]))
+                    })
+            })
     }
+}
+
+/// The pull request statuses a `searchCriteria.status` value selects. The specification types
+/// the status as a name; the released client sends the `PullRequestStatus` number, where 1 is
+/// Active, 2 Abandoned, 3 Completed and 4 All. An absent status selects active pull requests.
+fn statuses(status: Option<&str>) -> Result<&'static [&'static str], Response> {
+    match status.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("active" | "1") => Ok(&["active"]),
+        Some("abandoned" | "2") => Ok(&["abandoned"]),
+        Some("completed" | "3") => Ok(&["completed"]),
+        Some("all" | "4") => Ok(&["active", "abandoned", "completed"]),
+        Some(_) => Err(unsupported(
+            "searchCriteria.status must be active, abandoned, completed or all.",
+        )),
+    }
+}
+
+/// A pull request as a list returns it: the Get Pull Requests references say the description
+/// "will be truncated up to 400 symbols in the result".
+fn listed(mut pull_request: Value) -> Value {
+    let truncated = pull_request["description"]
+        .as_str()
+        .and_then(|description| {
+            description
+                .char_indices()
+                .nth(400)
+                .map(|(end, _char)| description[..end].to_owned())
+        });
+    if let Some(description) = truncated {
+        pull_request["description"] = json!(description);
+    }
+    pull_request
 }
 
 fn key(organization: &str, project: &str, repository: &str, pull_request: &str) -> String {

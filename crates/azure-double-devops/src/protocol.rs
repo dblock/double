@@ -28,6 +28,14 @@ pub(crate) fn unsupported(message: &str) -> Response {
     )
 }
 
+/// The `404` for a project that neither the API created nor an imported fixture names.
+pub(crate) fn project_not_found() -> Response {
+    error(
+        StatusCode::NOT_FOUND,
+        "ProjectNotFound",
+        "No project with this ID or name exists in this organization.",
+    )
+}
 pub(crate) fn organization_url(call: &Call<'_>) -> String {
     format!(
         "{}{}/",
@@ -120,6 +128,23 @@ pub(crate) fn decoded_query(call: &Call<'_>, name: &str) -> Result<Option<String
         .transpose()
 }
 
+/// The `$skip` and `$top` of a list, which default to no offset and no limit.
+pub(crate) fn paging(call: &Call<'_>) -> Result<(usize, usize), Response> {
+    let number = |name: &str| -> Result<Option<usize>, Response> {
+        decoded_query(call, name)?
+            .map(|text| {
+                text.parse().map_err(|_invalid| {
+                    unsupported(&format!("{name} must be a non-negative integer."))
+                })
+            })
+            .transpose()
+    };
+    Ok((
+        number("$skip")?.unwrap_or(0),
+        number("$top")?.unwrap_or(usize::MAX),
+    ))
+}
+
 pub(crate) fn input<T: DeserializeOwned>(call: &Call<'_>) -> Result<T, Response> {
     let value: Value = serde_json::from_slice(call.request.body()).map_err(|_invalid| {
         error(
@@ -161,6 +186,25 @@ pub(crate) fn check_version(call: &Call<'_>) -> Result<(), Response> {
             "searchCriteria",
             "searchCriteria.status",
             "searchCriteria.targetRefName",
+            "searchCriteria.sourceRefName",
+            "searchCriteria.reviewerId",
+            "searchCriteria.includeLinks",
+            "searchCriteria.minTime",
+            "searchCriteria.queryTimeRangeType",
+            "$skip",
+            "$top",
+        ],
+        "devops.pullRequests.byProject" => &[
+            "api-version",
+            "searchCriteria",
+            "searchCriteria.repositoryId",
+            "searchCriteria.status",
+            "searchCriteria.targetRefName",
+            "searchCriteria.sourceRefName",
+            "searchCriteria.reviewerId",
+            "searchCriteria.includeLinks",
+            "searchCriteria.minTime",
+            "searchCriteria.queryTimeRangeType",
             "$skip",
             "$top",
         ],
@@ -270,6 +314,12 @@ pub(crate) fn git_locations() -> Response {
             "01a46dea-7d46-4d40-bc84-319e7c260d99",
             "pullRequests",
             "{project}/_apis/git/{resource}/{pullRequestId}",
+            2,
+        ),
+        (
+            "a5d28130-9cd2-40fa-9f08-902e7daa9efb",
+            "pullRequests",
+            "{project}/_apis/git/{resource}",
             2,
         ),
         (

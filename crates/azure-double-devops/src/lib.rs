@@ -23,7 +23,7 @@ mod scenarios;
 
 pub use declaration::declaration;
 use projects::Projects;
-use protocol::{error, json_response, organization_url};
+use protocol::{error, json_response, organization_url, project_not_found};
 
 /// The Azure DevOps project provider. All state belongs to this provider instance.
 #[derive(Debug)]
@@ -108,6 +108,18 @@ impl DevOps {
         Some(params)
     }
 
+    /// Lists the pull requests of a project that exists through the API or an imported fixture.
+    fn project_pull_requests(&self, call: &Call<'_>) -> Response {
+        let organization = call.param("organization").expect("organization");
+        let project = call.param("projectId").expect("project");
+        if self.projects.metadata(organization, project).is_none()
+            && !self.scenarios.holds_project(call)
+        {
+            return project_not_found();
+        }
+        self.scenarios.list(call)
+    }
+
     fn handle_projects(&self, call: &Call<'_>) -> Response {
         match call.route {
             "devops.extension.asset" | "devops.extension.rootAsset" => {
@@ -189,6 +201,7 @@ impl DevOps {
                 Err(response) if !self.scenarios.holds_repository(call) => response,
                 _ => self.scenarios.list(call),
             },
+            "devops.pullRequests.byProject" => self.project_pull_requests(call),
             route if PULL_REQUEST_ROUTES.contains(&route) => self.scenarios.handle(call),
             _ => error(
                 StatusCode::NOT_IMPLEMENTED,
@@ -262,6 +275,7 @@ impl Provider for DevOps {
             ("devops.pullRequest.get", Method::GET,
                 "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}"),
             ("devops.pullRequest.byId", Method::GET, "/{organization}/{projectId}/_apis/git/pullRequests/{pullRequestId}"),
+            ("devops.pullRequests.byProject", Method::GET, "/{organization}/{projectId}/_apis/git/pullRequests"),
             ("devops.statuses.list", Method::GET,
                 "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/statuses"),
             ("devops.iterations.list", Method::GET,

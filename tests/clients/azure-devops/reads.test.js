@@ -10,13 +10,13 @@ const other = "10000000-0000-4000-8000-000000000002";
 const main = "refs/heads/main";
 const name = "Review Sandbox";
 
-function load(portal, project, repository, pullRequestId, status = "active", targetRefName = main) {
+function load(portal, project, repository, pullRequestId, status = "active", targetRefName = main, reviewers = []) {
   const scenario = {
     actor: { id: "author-one", displayName: "Avery Author" },
     repository: { id: repository, name: `repository-${repository.at(-1)}` },
     pullRequest: {
       pullRequestId, title: `Change ${pullRequestId}`, status, targetRefName,
-      sourceRefName: `refs/heads/topic-${pullRequestId}`, reviewers: [],
+      sourceRefName: `refs/heads/topic-${pullRequestId}`, reviewers,
     },
   };
   return fetch(new URL(`api/management/devops/scenarios/fabrikam/${project}`, portal), {
@@ -65,16 +65,83 @@ test("the released client lists active pull requests on an exact target branch",
     }
   }
   assert.deepEqual(await list(git, "refs/heads/feature/none"), []);
-  await assert.rejects(list(git, main, undefined, undefined, PullRequestStatus.Completed), { statusCode: 501 });
 });
 
-// The published contract states no page order, so this checks only that the pages add up.
+// The client sends each PullRequestStatus as its number: 1 active, 2 abandoned, 3 completed, 4 all.
+test("the released client lists a repository's pull requests by status, source branch and reviewer", { timeout: 30000 }, async t => {
+  const { git, portal, project } = await setup(t);
+  await importPullRequest(portal, project, demo, 108, "active", main, [{ id: "reviewer-one", displayName: "Riley Reviewer", vote: 0 }]);
+  const search = criteria => git.getPullRequests(demo, criteria, name);
+  assert.deepEqual(ids(await search({ status: PullRequestStatus.Completed })), [105]);
+  assert.deepEqual(ids(await search({ status: PullRequestStatus.Abandoned })), [106]);
+  assert.deepEqual(ids(await search({ status: PullRequestStatus.All })), [101, 102, 103, 104, 105, 106, 107, 108]);
+  assert.deepEqual(ids(await search({ status: "all", targetRefName: main })), [101, 102, 103, 105, 106, 108]);
+  assert.deepEqual(ids(await search({ status: PullRequestStatus.All, sourceRefName: "refs/heads/topic-105" })), [105]);
+  assert.deepEqual(ids(await search({ status: PullRequestStatus.Active, reviewerId: "reviewer-one" })), [108]);
+  assert.deepEqual(ids(await search({ status: PullRequestStatus.Active, targetRefName: main, includeLinks: false })), [101, 102, 103, 108]);
+  await assert.rejects(search({ status: PullRequestStatus.Active, includeLinks: true }), { statusCode: 501 });
+  await assert.rejects(search({ status: PullRequestStatus.NotSet }), { statusCode: 501 });
+});
+
+test("the released client lists a project's pull requests across repositories", { timeout: 30000 }, async t => {
+  const { devOps, git, portal, project } = await setup(t);
+  await importPullRequest(portal, project, other, 202, "active", main, [{ id: "reviewer-one", displayName: "Riley Reviewer", vote: 0 }]);
+  const created = await createReviewWorkflow(client(devOps), project, {
+    repository: { name: "created" },
+    pullRequest: { title: "Created", sourceRefName: "refs/heads/topic", targetRefName: main, reviewers: [{ id: "reviewer-two", displayName: "Casey Reed", vote: 0 }] },
+  });
+  const search = (criteria, skip, top) => git.getPullRequestsByProject(name, criteria, undefined, skip, top);
+  const active = await search({ status: PullRequestStatus.Active });
+  // The Get Pull Requests By Project sample lists pull requests 22, 21 and 1, newest first.
+  assert.deepEqual(active.map(item => item.pullRequestId), [202, 201, 107, 104, 103, 102, 101, 1]);
+  assert.equal(active.find(item => item.pullRequestId === 1).repository.id, created.repository.id);
+  assert.deepEqual(ids(await search({ status: PullRequestStatus.All })), [1, 101, 102, 103, 104, 105, 106, 107, 201, 202]);
+  assert.deepEqual(ids(await search({ status: PullRequestStatus.Completed })), [105]);
+  assert.deepEqual(ids(await search({ status: PullRequestStatus.Abandoned })), [106]);
+  assert.deepEqual(ids(await search({ status: PullRequestStatus.Active, repositoryId: other })), [201, 202]);
+  assert.deepEqual(ids(await search({ status: PullRequestStatus.Active, targetRefName: main })), [1, 101, 102, 103, 201, 202]);
+  assert.deepEqual(ids(await search({ status: PullRequestStatus.Active, sourceRefName: "refs/heads/topic-102" })), [102]);
+  assert.deepEqual(ids(await search({ status: PullRequestStatus.Active, reviewerId: "reviewer-one" })), [202]);
+  assert.deepEqual(ids(await search({ status: PullRequestStatus.Active, repositoryId: demo, includeLinks: false })), [101, 102, 103, 104, 107]);
+  assert.deepEqual(ids(await git.getPullRequestsByProject(project, { status: PullRequestStatus.Active, repositoryId: other })), [201, 202]);
+  const pages = [];
+  for (let skip = 0; skip < 9; skip += 2) pages.push(await search({ status: PullRequestStatus.Active }, skip, 2));
+  assert.deepEqual(pages.map(page => page.length), [2, 2, 2, 2, 0]);
+  assert.deepEqual(pages.flat().map(item => item.pullRequestId), active.map(item => item.pullRequestId));
+  // Fixtures carry no creation date to compare, so a time range is refused.
+  await assert.rejects(search({ status: PullRequestStatus.Active, minTime: new Date("2030-01-01T00:00:00Z") }), { statusCode: 501 });
+  await assert.rejects(search({ status: PullRequestStatus.Active, includeLinks: true }), { statusCode: 501 });
+  await assert.rejects(search({}), { statusCode: 501 });
+  assert.equal(await git.getPullRequestsByProject("Missing Project", { status: PullRequestStatus.Active }), null);
+});
+
+// Get Pull Requests and Get Pull Requests By Project: the description "will be truncated up to 400 symbols in the result".
+test("the released client reads a listed pull request's description truncated to 400 characters", { timeout: 30000 }, async t => {
+  const { devOps } = await start(t);
+  const api = client(devOps);
+  const project = await createProject(await api.getCoreApi(), name);
+  const description = `${"\u00e9".repeat(10)}${"x".repeat(440)}`;
+  const created = await createReviewWorkflow(api, project, {
+    repository: { name: "described" },
+    pullRequest: { title: "Described", description, sourceRefName: "refs/heads/topic", targetRefName: main, reviewers: [{ id: "reviewer-one", displayName: "Riley Reviewer", vote: 0 }] },
+  });
+  assert.equal(created.description, description);
+  const git = await api.getGitApi();
+  const criteria = { status: PullRequestStatus.Active };
+  const [byRepository] = await git.getPullRequests(created.repository.id, criteria, project);
+  assert.equal(byRepository.description, description.slice(0, 400));
+  const [byProject] = await git.getPullRequestsByProject(project, criteria);
+  assert.equal(byProject.description, description.slice(0, 400));
+  assert.equal((await git.getPullRequest(created.repository.id, created.pullRequestId, project)).description, description);
+});
+
+// The Get Pull Requests sample lists pull requests 22, 21 and 1, newest first.
 test("the released client filters before it pages with $skip and $top", { timeout: 30000 }, async t => {
   const { git } = await setup(t);
   const pages = [];
   for (let skip = 0; skip < 4; skip += 1) pages.push(await list(git, main, skip, 1));
   assert.deepEqual(pages.map(page => page.length), [1, 1, 1, 0]);
-  assert.deepEqual(ids(pages.flat()), [101, 102, 103]);
+  assert.deepEqual(pages.flat().map(item => item.pullRequestId), [103, 102, 101]);
 });
 
 test("the released client reads a pull request by ID without its repository", { timeout: 30000 }, async t => {

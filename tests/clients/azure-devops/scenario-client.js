@@ -87,7 +87,7 @@ export function push(branch, oldObjectId, comment, path, content, changeType = 1
 export async function createReviewWorkflow(api, project, scenario) {
   const git = await api.getGitApi();
   const repository = await git.createRepository({ name: scenario.repository.name }, project);
-  const { sourceRefName, targetRefName, title, reviewers } = scenario.pullRequest;
+  const { sourceRefName, targetRefName, title, description, reviewers } = scenario.pullRequest;
   const initial = await git.createPush(
     push(targetRefName, zero, "Initialize checklist", "/README.md", "Release checklist\n"), repository.id, project,
   );
@@ -98,7 +98,7 @@ export async function createReviewWorkflow(api, project, scenario) {
     push(sourceRefName, parent, "Improve the release checklist", "/README.md", "Release checklist\n- Request a review\n", 2),
     repository.id, project,
   );
-  const pr = await git.createPullRequest({ title, sourceRefName, targetRefName }, repository.id, project);
+  const pr = await git.createPullRequest({ title, description, sourceRefName, targetRefName }, repository.id, project);
   await git.createPullRequestReviewers(
     reviewers.map(({ id, displayName, uniqueName }) => ({ id, displayName, uniqueName })),
     repository.id, pr.pullRequestId, project,
