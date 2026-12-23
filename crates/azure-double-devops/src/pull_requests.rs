@@ -1,13 +1,17 @@
-//! Construction of local PRs, their labels, and explicit reviewer assignment and voting.
+//! Construction and updates of local PRs, their labels, and explicit reviewer assignment and
+//! voting.
+
+use std::collections::BTreeSet;
 
 use azure_double_ambient::ServiceClock;
 use azure_double_provider::http::StatusCode;
 use azure_double_provider::{Call, Response};
-use serde::Deserialize;
+
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commits::invalid;
-use crate::git::{Repository, actor};
+use crate::commits::{RefUpdate, ZERO, invalid};
+use crate::git::{Git, Repository, actor, ancestor};
 use crate::protocol::{error, identifier, input, service_time, unsupported};
 
 #[derive(Deserialize)]
@@ -152,6 +156,47 @@ pub(crate) fn reviewer_index(reviewers: &[Value], id: &str) -> Result<usize, Res
         })
 }
 
+/// `GitCommitRef` in the published Git specification, with the field a merge commit names.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct MergeCommit {
+    commit_id: String,
+}
+
+impl MergeCommit {
+    /// Whether the commit ID is a 40-digit hexadecimal object ID.
+    pub(crate) fn is_valid(&self) -> bool {
+        self.commit_id.len() == 40 && self.commit_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
+}
+
+/// `GitPullRequestCompletionOptions` in the published Git specification, with the fields a fixture
+/// or an update names.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CompletionOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merge_strategy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delete_source_branch: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transition_work_items: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merge_commit_message: Option<String>,
+}
+
+/// `GitPullRequestMergeStrategy` in the published Git specification, from 1.
+const MERGE_STRATEGIES: [&str; 4] = ["noFastForward", "squash", "rebase", "rebaseMerge"];
+
+impl CompletionOptions {
+    /// Whether the merge strategy, if any, is one the specification names.
+    pub(crate) fn is_valid(&self) -> bool {
+        self.merge_strategy
+            .as_deref()
+            .is_none_or(|strategy| MERGE_STRATEGIES.contains(&strategy))
+    }
+}
+
 /// The labels on the pull request.
 pub(crate) fn labels(pull_request: &Value) -> &[Value] {
     pull_request["labels"].as_array().map_or(&[], Vec::as_slice)
@@ -218,4 +263,151 @@ fn same_label(label: &Value, name: &str) -> bool {
     label["name"]
         .as_str()
         .is_some_and(|stored| stored.eq_ignore_ascii_case(name))
+}
+
+/// The status an update sets, from its `PullRequestStatus` name or number, if it sets one.
+pub(crate) fn new_status(input: &Value) -> Result<Option<&'static str>, Response> {
+    let Some(status) = input.get("status") else {
+        return Ok(None);
+    };
+    match (status.as_str(), status.as_u64()) {
+        (Some("active"), _) | (_, Some(1)) => Ok(Some("active")),
+        (Some("abandoned"), _) | (_, Some(2)) => Ok(Some("abandoned")),
+        (Some("completed"), _) | (_, Some(3)) => Ok(Some("completed")),
+        _ => Err(unsupported(
+            "A pull request update sets status active, abandoned or completed.",
+        )),
+    }
+}
+
+/// Applies an update's status and completion options, and returns the commit that a completion
+/// names as `lastMergeSourceCommit`. The update doesn't merge branches. Pull Requests - Update
+/// lists status, title, description, completionOptions, mergeOptions, autoCompleteSetBy.id and
+/// targetRefName as the fields it changes, so the commit only checks a completion and isn't stored.
+pub(crate) fn update(
+    pull_request: &mut Value,
+    input: &Value,
+    now: &str,
+) -> Result<Option<String>, Response> {
+    if input.get("autoCompleteSetBy").is_some() {
+        return Err(unsupported(
+            "autoCompleteSetBy is not supported, because the double never completes a pull request on its own.",
+        ));
+    }
+    if input.as_object().is_none_or(|fields| {
+        fields.is_empty()
+            || fields.keys().any(|name| {
+                !matches!(
+                    name.as_str(),
+                    "status" | "lastMergeSourceCommit" | "completionOptions"
+                )
+            })
+    }) {
+        return Err(unsupported(
+            "A pull request update supports status, completionOptions, and lastMergeSourceCommit with status completed only.",
+        ));
+    }
+    let status = new_status(input)?;
+    let commit = input
+        .get("lastMergeSourceCommit")
+        .map(|commit| {
+            if status != Some("completed") {
+                return Err(unsupported(
+                    "lastMergeSourceCommit is accepted only with status completed, as the commit the target branch must contain.",
+                ));
+            }
+            serde_json::from_value::<MergeCommit>(commit.clone())
+                .ok()
+                .filter(MergeCommit::is_valid)
+                .map(|commit| commit.commit_id)
+                .ok_or_else(|| {
+                    invalid("lastMergeSourceCommit takes a 40-digit hexadecimal commitId.")
+                })
+        })
+        .transpose()?;
+    if let Some(options) = input.get("completionOptions") {
+        pull_request["completionOptions"] = json!(completion_options(options)?);
+    }
+    if let Some(status) = status {
+        pull_request["status"] = json!(status);
+        let fields = pull_request
+            .as_object_mut()
+            .expect("a stored pull request is an object");
+        if status == "active" {
+            fields.remove("closedDate");
+        } else {
+            fields.insert("closedDate".to_owned(), json!(now));
+        }
+    }
+    Ok(commit)
+}
+
+/// Completes a pull request whose target branch already contains `commit`, or the pull request's
+/// own `lastMergeSourceCommit` when the update names none, since the double doesn't merge. When the
+/// completion options ask, it then deletes the source branch if it still points at that commit,
+/// unless another active pull request names it, which `others` holds.
+pub(crate) fn complete(
+    git: &Git,
+    call: &Call<'_>,
+    pull_request: &Value,
+    commit: Option<String>,
+    others: &BTreeSet<String>,
+) -> Result<(), Response> {
+    let repository = git.repository(call).map_err(|_missing| {
+        unsupported(
+            "Completing a pull request needs its Git repository, and this one was imported without one.",
+        )
+    })?;
+    let commit = commit.or_else(|| {
+        pull_request["lastMergeSourceCommit"]["commitId"]
+            .as_str()
+            .map(str::to_owned)
+    });
+    let target = pull_request["targetRefName"]
+        .as_str()
+        .and_then(|target| repository.refs.get(target));
+    let Some(commit) =
+        commit.filter(|commit| target.is_some_and(|target| ancestor(&repository, commit, target)))
+    else {
+        return Err(unsupported(
+            "Completing a pull request that requires a merge is not supported yet.",
+        ));
+    };
+    if pull_request["completionOptions"]["deleteSourceBranch"] == true {
+        let update = RefUpdate {
+            name: pull_request["sourceRefName"]
+                .as_str()
+                .expect("a stored pull request has a source branch")
+                .to_owned(),
+            old_object_id: commit,
+            new_object_id: Some(ZERO.to_owned()),
+        };
+        git.delete_branch(call, &update, others)?;
+    }
+    Ok(())
+}
+/// Completion options from their names, or the merge strategy's `GitPullRequestMergeStrategy`
+/// number, which the released client sends.
+fn completion_options(input: &Value) -> Result<CompletionOptions, Response> {
+    let mut input = input.clone();
+    if let Some(number) = input["mergeStrategy"].as_u64() {
+        let name = usize::try_from(number)
+            .ok()
+            .and_then(|number| MERGE_STRATEGIES.get(number.checked_sub(1)?))
+            .ok_or_else(merge_strategy_refusal)?;
+        input["mergeStrategy"] = json!(name);
+    }
+    let options: CompletionOptions = serde_json::from_value(input).map_err(|why| {
+        unsupported(&format!(
+            "completionOptions takes mergeStrategy, deleteSourceBranch, transitionWorkItems and mergeCommitMessage only: {why}"
+        ))
+    })?;
+    if !options.is_valid() {
+        return Err(merge_strategy_refusal());
+    }
+    Ok(options)
+}
+
+fn merge_strategy_refusal() -> Response {
+    invalid("The mergeStrategy is noFastForward, squash, rebase or rebaseMerge.")
 }

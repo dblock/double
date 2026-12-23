@@ -289,14 +289,15 @@ pub(crate) fn check_version(call: &Call<'_>) -> Result<(), Response> {
     Ok(())
 }
 
-/// The API versions a route accepts. The pull request status routes also take 7.2-preview.2, the
-/// version the published Git 7.2 reference gives for them.
+/// The API versions a route accepts. The pull request status and update routes also take
+/// 7.2-preview.2, the version the published Git 7.2 reference gives for them.
 fn versions(route: &str) -> &'static [&'static str] {
     match route {
         "devops.evaluations.list" => &["7.1-preview.1"],
-        "devops.statuses.list" | "devops.statuses.create" | "devops.statuses.update" => {
-            &["7.1", "7.2-preview.2"]
-        }
+        "devops.statuses.list"
+        | "devops.statuses.create"
+        | "devops.statuses.update"
+        | "devops.pullRequest.update" => &["7.1", "7.2-preview.2"],
         _ => &["7.1"],
     }
 }

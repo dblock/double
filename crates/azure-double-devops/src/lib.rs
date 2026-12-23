@@ -195,7 +195,7 @@ impl DevOps {
                 _ => self.scenarios.list(call),
             },
             "devops.pullRequests.byProject" => self.project_pull_requests(call),
-            route if PULL_REQUEST_ROUTES.contains(&route) => self.scenarios.handle(call),
+            route if PULL_REQUEST_ROUTES.contains(&route) => self.scenarios.handle(&self.git, call),
             _ => error(
                 StatusCode::NOT_IMPLEMENTED,
                 "UnsupportedOperation",
@@ -206,8 +206,9 @@ impl DevOps {
 }
 
 /// The routes that read or change one stored pull request.
-const PULL_REQUEST_ROUTES: [&str; 21] = [
+const PULL_REQUEST_ROUTES: [&str; 22] = [
     "devops.pullRequest.get",
+    "devops.pullRequest.update",
     "devops.statuses.list",
     "devops.statuses.create",
     "devops.statuses.update",
@@ -230,8 +231,13 @@ const PULL_REQUEST_ROUTES: [&str; 21] = [
     "devops.reviewer.delete",
 ];
 
-/// The routes that write a pull request's statuses, and read or write its labels.
-const PULL_REQUEST_EVIDENCE: [(&str, Method, &str); 5] = [
+/// The routes that update a pull request, write its statuses, and read or write its labels.
+const PULL_REQUEST_UPDATES: [(&str, Method, &str); 6] = [
+    (
+        "devops.pullRequest.update",
+        Method::PATCH,
+        "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}",
+    ),
     (
         "devops.statuses.create",
         Method::POST,
@@ -343,7 +349,7 @@ impl Provider for DevOps {
                 "/{organization}/_extensions/{publisher}/{extension}/{version}/{asset}"),
         ]
         .into_iter()
-        .chain(PULL_REQUEST_EVIDENCE)
+        .chain(PULL_REQUEST_UPDATES)
         .map(|(id, method, path)| Route {
             id,
             method,

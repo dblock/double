@@ -161,7 +161,7 @@ impl Git {
             };
         }
         let in_review = if call.route == "devops.refs.update" {
-            scenarios.active_branches(call)
+            scenarios.active_branches(call, None)
         } else {
             BTreeSet::new()
         };
@@ -249,6 +249,36 @@ impl Git {
                 .is_ok()
             {
                 return id;
+            }
+        }
+    }
+
+    /// Deletes the branch `name` of the call's repository when it points at `old`, as a ref update
+    /// with `old` as `oldObjectId` does, including its refusal of the default branch and of the
+    /// branches in `in_review`. A branch that moved or is missing is left as it is.
+    pub(crate) fn delete_branch(
+        &self,
+        call: &Call<'_>,
+        update: &RefUpdate,
+        in_review: &BTreeSet<String>,
+    ) -> Result<(), Response> {
+        let key = repository_key(call);
+        loop {
+            let current = self
+                .store
+                .get(&key)
+                .ok_or_else(|| not_found("RepositoryNotFound"))?;
+            if current.value.refs.get(&update.name) != Some(&update.old_object_id) {
+                return Ok(());
+            }
+            let mut next = (*current.value).clone();
+            delete_ref(&mut next, update, in_review)?;
+            if self
+                .store
+                .put(&key, next, Precondition::Matches(current.version))
+                .is_ok()
+            {
+                return Ok(());
             }
         }
     }
@@ -548,7 +578,8 @@ fn ref_result(update: &RefUpdate, new: &str, status: &str) -> Value {
     }] })
 }
 
-fn ancestor(repository: &Repository, old: &str, new: &str) -> bool {
+/// Whether `old` is `new` or one of its ancestors.
+pub(crate) fn ancestor(repository: &Repository, old: &str, new: &str) -> bool {
     let mut current = Some(new);
     while let Some(id) = current {
         if id == old {

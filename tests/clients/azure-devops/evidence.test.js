@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import net from "node:net";
 import { test } from "node:test";
 import sdk from "azure-devops-node-api";
-import { GitPullRequestMergeStrategy, GitStatusState } from "azure-devops-node-api/interfaces/GitInterfaces.js";
+import { GitPullRequestMergeStrategy, GitStatusState, PullRequestStatus } from "azure-devops-node-api/interfaces/GitInterfaces.js";
 import { PolicyEvaluationStatus } from "azure-devops-node-api/interfaces/PolicyInterfaces.js";
 import { client, createProject, createReviewWorkflow, instant, marker, start } from "./scenario-client.js";
 
@@ -357,4 +357,103 @@ test("a pull request created through the API refuses status writes", { timeout: 
     { statusCode: 501 },
   );
   assert.deepEqual(await git.getPullRequestStatuses(created.repository.id, created.pullRequestId, name), []);
+});
+
+test("the released client abandons and reactivates a pull request and records its completion details", { timeout: 30000 }, async t => {
+  const { devOps, api, project, exported } = await setup(t, 101, { clockInstant: instant });
+  const git = await api.getGitApi();
+  const abandoned = await git.updatePullRequest({ status: PullRequestStatus.Abandoned }, repository, 101, name);
+  assert.equal(abandoned.status, PullRequestStatus.Abandoned);
+  assert.equal(abandoned.closedDate.toISOString(), "2030-01-02T03:04:05.000Z");
+  await assert.rejects(git.createPullRequestLabel({ name: "ready" }, repository, 101, name), { statusCode: 409 });
+  const reactivated = await git.updatePullRequest({ status: PullRequestStatus.Active }, repository, 101, name);
+  assert.deepEqual([reactivated.status, "closedDate" in reactivated], [PullRequestStatus.Active, false]);
+
+  for (const [body, status] of [
+    [{ title: "Renamed" }, 501],
+    [{ status: "all" }, 501],
+    [{ status: "completed", lastMergeSourceCommit: { commitId: "short" } }, 400],
+    [{ status: "completed", completionOptions: { mergeStrategy: "fastForward" } }, 400],
+    [{ status: "completed", completionOptions: { bypassPolicy: true } }, 501],
+    // The double never completes a pull request on its own.
+    [{ autoCompleteSetBy: { id: "author-one" } }, 501],
+    // The commit only checks a completion.
+    [{ lastMergeSourceCommit: { commitId: second } }, 501],
+    // An imported pull request has no Git repository to check the merge against.
+    [{ status: "completed", lastMergeSourceCommit: { commitId: second } }, 501],
+  ]) assert.equal((await send(devOps, project, "", "PATCH", body)).status, status, JSON.stringify(body));
+  assert.equal((await git.getPullRequestById(101, name)).status, PullRequestStatus.Active);
+
+  const preview = await send(devOps, project, "", "PATCH", { completionOptions: { deleteSourceBranch: false } }, "7.2-preview.2");
+  assert.equal(preview.status, 200, await preview.clone().text());
+  assert.deepEqual((await preview.json()).completionOptions, { deleteSourceBranch: false });
+  const recorded = await git.updatePullRequest({
+    completionOptions: { mergeStrategy: GitPullRequestMergeStrategy.Squash, deleteSourceBranch: true },
+  }, repository, 101, name);
+  assert.equal(recorded.status, PullRequestStatus.Active);
+  assert.equal(recorded.completionOptions.mergeStrategy, GitPullRequestMergeStrategy.Squash);
+  const document = (await exported()).scenario.pullRequest;
+  assert.deepEqual(document.completionOptions, { mergeStrategy: "squash", deleteSourceBranch: true });
+  assert.equal("lastMergeSourceCommit" in document, false);
+});
+
+test("the released client completes a pull request whose target branch contains its source commit", { timeout: 30000 }, async t => {
+  const { api, project } = await setup(t, 101, { clockInstant: instant });
+  const created = await createReviewWorkflow(api, project, {
+    repository: { name: "created" },
+    pullRequest: { title: "Created", sourceRefName: "refs/heads/topic", targetRefName: "refs/heads/main",
+      reviewers: [{ id: "reviewer-one", displayName: "Riley Reviewer", vote: 0 }] },
+  });
+  const git = await api.getGitApi();
+  const { repository: { id }, pullRequestId } = created;
+  const heads = async () => Object.fromEntries((await git.getRefs(id, project, "heads/")).map(ref => [ref.name, ref.objectId]));
+  const statusOf = async number => (await git.getPullRequest(id, number, project)).status;
+  const before = await heads();
+  const base = before["refs/heads/main"];
+  const source = before["refs/heads/topic"];
+  const deleting = commitId => ({
+    status: PullRequestStatus.Completed, lastMergeSourceCommit: { commitId },
+    completionOptions: { mergeStrategy: GitPullRequestMergeStrategy.NoFastForward, deleteSourceBranch: true },
+  });
+  // The target branch doesn't contain the source commit yet, so completion needs a merge.
+  await assert.rejects(git.updatePullRequest(deleting(source), id, pullRequestId, project),
+    { statusCode: 501, message: "Completing a pull request that requires a merge is not supported yet." });
+  await assert.rejects(git.updatePullRequest({ status: PullRequestStatus.Completed }, id, pullRequestId, project), { statusCode: 501 });
+  assert.equal(await statusOf(pullRequestId), PullRequestStatus.Active);
+  assert.deepEqual(Object.keys(await heads()), ["refs/heads/main", "refs/heads/topic"]);
+
+  // A completion never deletes the default branch.
+  const [release] = await git.updateRefs([{ name: "refs/heads/release", oldObjectId: "0".repeat(40), newObjectId: base }], id, project);
+  assert.equal(release.success, true);
+  const fromMain = await git.createPullRequest({ title: "Release", sourceRefName: "refs/heads/main", targetRefName: "refs/heads/release" }, id, project);
+  await assert.rejects(git.updatePullRequest(deleting(base), id, fromMain.pullRequestId, project),
+    { statusCode: 501, message: "Deleting the repository's default branch is outside this Git scenario." });
+  assert.equal(await statusOf(fromMain.pullRequestId), PullRequestStatus.Active);
+  await git.updatePullRequest({ status: PullRequestStatus.Abandoned }, id, fromMain.pullRequestId, project);
+
+  // A completion never deletes a branch that another active pull request names.
+  const toRelease = await git.createPullRequest({ title: "Backport", sourceRefName: "refs/heads/topic", targetRefName: "refs/heads/release" }, id, project);
+  const [moved] = await git.updateRefs([{ name: "refs/heads/main", oldObjectId: base, newObjectId: source }], id, project);
+  assert.equal(moved.success, true);
+  await assert.rejects(git.updatePullRequest(deleting(source), id, pullRequestId, project),
+    { statusCode: 501, message: "Deleting a branch that an active pull request names as its source or target is outside this Git scenario." });
+  assert.equal(await statusOf(pullRequestId), PullRequestStatus.Active);
+  assert.deepEqual(await heads(), { "refs/heads/main": source, "refs/heads/release": base, "refs/heads/topic": source });
+
+  // The source branch has moved past the commit the release branch contains, so it stays.
+  const backported = await git.updatePullRequest(deleting(base), id, toRelease.pullRequestId, project);
+  assert.equal(backported.status, PullRequestStatus.Completed);
+  assert.equal(backported.lastMergeSourceCommit.commitId, source);
+  assert.deepEqual(await heads(), { "refs/heads/main": source, "refs/heads/release": base, "refs/heads/topic": source });
+
+  await git.createPullRequestLabel({ name: "ready" }, id, pullRequestId, project);
+  const completed = await git.updatePullRequest(deleting(source), id, pullRequestId, project);
+  assert.equal(completed.status, PullRequestStatus.Completed);
+  assert.equal(completed.closedDate.toISOString(), "2030-01-02T03:04:05.000Z");
+  assert.equal(completed.lastMergeSourceCommit.commitId, source);
+  assert.deepEqual(completed.labels, [{ name: "ready", active: true }]);
+  assert.deepEqual(await heads(), { "refs/heads/main": source, "refs/heads/release": base });
+  assert.deepEqual((await git.getPullRequests(id, { status: PullRequestStatus.Completed }, project)).map(pr => pr.pullRequestId),
+    [toRelease.pullRequestId, pullRequestId]);
+  await assert.rejects(git.updatePullRequest({ status: PullRequestStatus.Active }, id, pullRequestId, project), { statusCode: 409 });
 });
