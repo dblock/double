@@ -384,7 +384,7 @@ test("the released client abandons and reactivates a pull request and records it
     [{ status: "completed", lastMergeSourceCommit: { commitId: "short" } }, 400],
     [{ status: "completed", completionOptions: { mergeStrategy: "fastForward" } }, 400],
     [{ status: "completed", completionOptions: { bypassPolicy: true } }, 501],
-    // The double never completes a pull request on its own.
+    // Auto-complete needs a Git repository, which an imported pull request lacks.
     [{ autoCompleteSetBy: { id: "author-one" } }, 501],
     // The commit only checks a completion.
     [{ lastMergeSourceCommit: { commitId: second } }, 501],

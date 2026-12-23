@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { GitStatusState, PullRequestStatus } from "azure-devops-node-api/interfaces/GitInterfaces.js";
+import { GitPullRequestMergeStrategy, GitStatusState, PullRequestAsyncStatus, PullRequestStatus } from "azure-devops-node-api/interfaces/GitInterfaces.js";
 import { PolicyEvaluationStatus } from "azure-devops-node-api/interfaces/PolicyInterfaces.js";
-import { client, createProject, createReviewWorkflow, instant, marker, start } from "./scenario-client.js";
+import { client, createProject, createReviewWorkflow, instant, marker, push, start, zero } from "./scenario-client.js";
 
 const minimumReviewers = "fa4e907d-c16b-4a4c-9dfa-4906e5d171dd";
 const status = "cbdc66da-9728-4af8-aada-9a5a32e4a226";
@@ -189,4 +189,99 @@ test("a pull request isn't completed until its blocking policies are approved", 
 
   await post(GitStatusState.Succeeded);
   assert.equal((await complete(commitId)).status, PullRequestStatus.Completed);
+});
+
+test("a pull request with auto-complete completes once its blocking and optional policies pass", { timeout: 30000 }, async t => {
+  const { git, policy, project, created, id, pullRequestId, scope, post, vote } = await createdPullRequest(t);
+  await policy.createPolicyConfiguration({ ...reviewers(1), settings: { ...reviewers(1).settings, scope } }, project);
+  await policy.createPolicyConfiguration({ ...check, isBlocking: true }, project);
+  await policy.createPolicyConfiguration({ ...check, settings: { ...check.settings, statusName: "lint" } }, project);
+  const [main] = await git.getRefs(id, project, "heads/main");
+  const set = await git.updatePullRequest({
+    autoCompleteSetBy: { id: created.createdBy.id },
+    completionOptions: { mergeStrategy: GitPullRequestMergeStrategy.Squash, deleteSourceBranch: true, mergeCommitMessage: "Squash the checklist" },
+  }, id, pullRequestId, project);
+  assert.deepEqual([set.status, set.autoCompleteSetBy.id, set.autoCompleteSetBy.displayName],
+    [PullRequestStatus.Active, created.createdBy.id, created.createdBy.displayName]);
+  await post(GitStatusState.Succeeded);
+  assert.equal((await git.getPullRequest(id, pullRequestId, project)).status, PullRequestStatus.Active);
+  // Auto-complete also waits for the optional lint policy.
+  await post(GitStatusState.Succeeded, "lint");
+  assert.equal((await git.getPullRequest(id, pullRequestId, project)).status, PullRequestStatus.Active);
+
+  // The vote that makes the policies pass returns the reviewer, and completes the pull request.
+  const reviewer = await vote("reviewer-one", 10);
+  assert.deepEqual([reviewer.id, reviewer.vote], ["reviewer-one", 10]);
+  const completed = await git.getPullRequest(id, pullRequestId, project);
+  assert.deepEqual([completed.status, completed.mergeStatus, completed.autoCompleteSetBy.id],
+    [PullRequestStatus.Completed, PullRequestAsyncStatus.Succeeded, created.createdBy.id]);
+  const [target] = await git.getRefs(id, project, "heads/main");
+  assert.equal(completed.lastMergeCommit.commitId, target.objectId);
+  const commit = await git.getCommit(target.objectId, id, project);
+  assert.deepEqual([commit.parents, commit.comment], [[main.objectId], "Squash the checklist"]);
+  assert.deepEqual(await git.getRefs(id, project, "heads/topic"), []);
+});
+
+test("auto-complete waits on a failing status and is cancelled with the empty GUID", { timeout: 30000 }, async t => {
+  const { git, policy, project, created, id, pullRequestId, post } = await createdPullRequest(t);
+  await policy.createPolicyConfiguration({ ...check, isBlocking: true }, project);
+  const update = body => git.updatePullRequest(body, id, pullRequestId, project);
+  const author = { id: created.createdBy.id };
+  for (const body of [
+    { autoCompleteSetBy: { id: "someone-else" } },
+    { autoCompleteSetBy: null },
+    { autoCompleteSetBy: author, status: PullRequestStatus.Completed },
+  ]) await assert.rejects(update(body), { statusCode: 501 }, JSON.stringify(body));
+
+  await update({ autoCompleteSetBy: { id: "reviewer-one" } });
+  await post(GitStatusState.Failed);
+  const waiting = await git.getPullRequest(id, pullRequestId, project);
+  assert.deepEqual([waiting.status, waiting.autoCompleteSetBy.displayName], [PullRequestStatus.Active, "Riley Reviewer"]);
+  const cancelled = await update({ autoCompleteSetBy: { id: "00000000-0000-0000-0000-000000000000" } });
+  assert.equal("autoCompleteSetBy" in cancelled, false);
+  await post(GitStatusState.Succeeded);
+  assert.equal((await git.getPullRequest(id, pullRequestId, project)).status, PullRequestStatus.Active);
+
+  // Setting auto-complete on a pull request whose policies already pass completes it at once.
+  const completed = await update({ autoCompleteSetBy: author });
+  assert.deepEqual([completed.status, completed.mergeStatus], [PullRequestStatus.Completed, PullRequestAsyncStatus.Succeeded]);
+});
+
+test("auto-complete that meets a merge conflict leaves the pull request active", { timeout: 30000 }, async t => {
+  const { git, project, created, id, pullRequestId } = await createdPullRequest(t);
+  const [main] = await git.getRefs(id, project, "heads/main");
+  await git.createPush(push("refs/heads/main", main.objectId, "Change the checklist", "/README.md", "Release checklist\n- Ship it\n", 2), id, project);
+  const waiting = await git.updatePullRequest({ autoCompleteSetBy: { id: created.createdBy.id } }, id, pullRequestId, project);
+  assert.deepEqual([waiting.status, waiting.mergeStatus, waiting.autoCompleteSetBy.id],
+    [PullRequestStatus.Active, PullRequestAsyncStatus.Conflicts, created.createdBy.id]);
+  assert.notEqual((await git.getRefs(id, project, "heads/topic")).length, 0);
+});
+
+test("auto-complete that fails other than on a conflict fails the triggering write", { timeout: 30000 }, async t => {
+  const { git, policy, project, created, id, pullRequestId, scope, vote } = await createdPullRequest(t);
+  await policy.createPolicyConfiguration({ ...reviewers(1), settings: { ...reviewers(1).settings, scope } }, project);
+  const [main] = await git.getRefs(id, project, "heads/main");
+  await git.updateRefs([{ name: "refs/heads/release", oldObjectId: zero, newObjectId: main.objectId }], id, project);
+  await git.createPullRequest({ title: "Release", sourceRefName: "refs/heads/topic", targetRefName: "refs/heads/release" }, id, project);
+  const set = await git.updatePullRequest({ completionOptions: { deleteSourceBranch: true }, autoCompleteSetBy: { id: created.createdBy.id } }, id, pullRequestId, project);
+  assert.equal(set.status, PullRequestStatus.Active);
+  await assert.rejects(vote("reviewer-one", 10), { statusCode: 501 });
+  const unchanged = await git.getPullRequest(id, pullRequestId, project);
+  assert.deepEqual([unchanged.status, unchanged.reviewers.find(({ id }) => id === "reviewer-one").vote], [PullRequestStatus.Active, 0]);
+  assert.deepEqual((await git.getRefs(id, project, "heads/main"))[0].objectId, main.objectId);
+  assert.equal((await git.getRefs(id, project, "heads/topic")).length, 1);
+});
+
+test("auto-complete that rebases the source branch records its new iteration", { timeout: 30000 }, async t => {
+  const { git, project, created, id, pullRequestId } = await createdPullRequest(t);
+  const [main] = await git.getRefs(id, project, "heads/main");
+  await git.createPush(push("refs/heads/main", main.objectId, "Add notes", "/NOTES.md", "Notes\n"), id, project);
+  const completed = await git.updatePullRequest({
+    completionOptions: { mergeStrategy: GitPullRequestMergeStrategy.Rebase },
+    autoCompleteSetBy: { id: created.createdBy.id },
+  }, id, pullRequestId, project);
+  const [topic] = await git.getRefs(id, project, "heads/topic");
+  const iterations = await git.getPullRequestIterations(id, pullRequestId, project);
+  assert.deepEqual([completed.status, iterations.length, iterations.at(-1).sourceRefCommit.commitId],
+    [PullRequestStatus.Completed, 2, topic.objectId]);
 });

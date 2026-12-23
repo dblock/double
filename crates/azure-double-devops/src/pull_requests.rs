@@ -309,33 +309,32 @@ pub(crate) fn new_status(input: &Value) -> Result<Option<&'static str>, Response
     }
 }
 
-/// Applies an update's status and completion options, and returns the commit that a completion
-/// names as `lastMergeSourceCommit`. Completion merges separately, through [`complete`]. Pull
-/// Requests - Update lists status, title, description, completionOptions, mergeOptions,
-/// autoCompleteSetBy.id and targetRefName as the fields it changes, so the commit only checks a
-/// completion and isn't stored.
+/// Applies an update's status, completion options and auto-complete, and returns the commit that
+/// a completion names as `lastMergeSourceCommit`. Completion merges separately, through
+/// [`complete`]. Pull Requests - Update lists status, title, description, completionOptions,
+/// mergeOptions, autoCompleteSetBy.id and targetRefName as the fields it changes, so the commit
+/// only checks a completion and isn't stored.
 pub(crate) fn update(
     pull_request: &mut Value,
     input: &Value,
     now: &str,
 ) -> Result<Option<String>, Response> {
-    if input.get("autoCompleteSetBy").is_some() {
-        return Err(unsupported(
-            "autoCompleteSetBy is not supported, because the double never completes a pull request on its own.",
-        ));
-    }
     if input.as_object().is_none_or(|fields| {
         fields.is_empty()
             || fields.keys().any(|name| {
                 !matches!(
                     name.as_str(),
-                    "status" | "lastMergeSourceCommit" | "completionOptions"
+                    "status" | "lastMergeSourceCommit" | "completionOptions" | "autoCompleteSetBy"
                 )
             })
+            || (fields.contains_key("autoCompleteSetBy") && fields.contains_key("status"))
     }) {
         return Err(unsupported(
-            "A pull request update supports status, completionOptions, and lastMergeSourceCommit with status completed only.",
+            "A pull request update supports status, completionOptions, autoCompleteSetBy without status, and lastMergeSourceCommit with status completed only.",
         ));
+    }
+    if let Some(identity) = input.get("autoCompleteSetBy") {
+        set_auto_complete(pull_request, identity)?;
     }
     let status = new_status(input)?;
     let commit = input
@@ -370,6 +369,37 @@ pub(crate) fn update(
         }
     }
     Ok(commit)
+}
+
+/// Sets auto-complete to the creator or reviewer `identity` names by ID, or clears it for the
+/// empty GUID, which the Azure CLI sends to cancel auto-complete.
+fn set_auto_complete(pull_request: &mut Value, identity: &Value) -> Result<(), Response> {
+    let id = identity
+        .as_object()
+        .and_then(|fields| fields.get("id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            unsupported("autoCompleteSetBy takes an identity with an id, or the empty GUID to cancel auto-complete.")
+        })?;
+    let fields = pull_request
+        .as_object_mut()
+        .expect("a stored pull request is an object");
+    if id == "00000000-0000-0000-0000-000000000000" {
+        fields.remove("autoCompleteSetBy");
+        return Ok(());
+    }
+    let known = std::iter::once(&fields["createdBy"])
+        .chain(fields["reviewers"].as_array().into_iter().flatten())
+        .find(|known| known["id"] == id)
+        .ok_or_else(|| {
+            unsupported("autoCompleteSetBy names only the pull request's creator or one of its reviewers here, because the double has no identity directory.")
+        })?;
+    let mut setter = json!({ "id": id, "displayName": known["displayName"] });
+    if let Some(unique) = known.get("uniqueName") {
+        setter["uniqueName"] = unique.clone();
+    }
+    fields.insert("autoCompleteSetBy".to_owned(), setter);
+    Ok(())
 }
 
 /// Completes a pull request in its Git repository, merging `commit`, or the pull request's own

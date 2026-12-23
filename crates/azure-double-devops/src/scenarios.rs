@@ -755,10 +755,17 @@ impl Scenarios {
                 );
             }
             let mut next = (*current.value).clone();
-            let result = match self.change(&mut next, (services, &mut merged), call) {
+            let mut result = match self.change(&mut next, (services, &mut merged), call) {
                 Ok(result) => result,
                 Err(response) => return response,
             };
+            match self.auto_complete(&mut next, (services, &mut merged), call) {
+                Ok(true) if call.route == "devops.pullRequest.update" => {
+                    result = next.pull_request.clone();
+                }
+                Ok(_) => {}
+                Err(response) => return response,
+            }
             if self
                 .store
                 .put(&key, next, Precondition::Matches(current.version))
@@ -889,12 +896,17 @@ impl Scenarios {
         call: &Call<'_>,
         input: &Value,
     ) -> Result<Value, Response> {
+        if scenario.imported && input.get("autoCompleteSetBy").is_some() {
+            return Err(unsupported(
+                "Auto-complete needs the pull request's Git repository, and this one was imported without one.",
+            ));
+        }
         let (date, seconds) = service_time(&self.clock)?;
         let commit = pull_requests::update(&mut scenario.pull_request, input, &date)?;
         if scenario.pull_request["status"] != "completed" {
             return Ok(scenario.pull_request.clone());
         }
-        if !scenario.imported && !policies_pass(services.policies, scenario, call) {
+        if !scenario.imported && !policies_pass(services.policies, scenario, call, false) {
             return Err(error(
                 StatusCode::CONFLICT,
                 "PullRequestPoliciesNotMet",
@@ -927,6 +939,63 @@ impl Scenarios {
             scenario.pull_request[field] = value.clone();
         }
         Ok(scenario.pull_request.clone())
+    }
+
+    /// Completes an active pull request created through the API that has auto-complete set once
+    /// every policy evaluation, blocking or optional, passes, merging the source branch's head as
+    /// an explicit completion would, and returns whether anything changed. The service completes
+    /// it in the background; the double does it in the write that made the policies pass. A merge
+    /// conflict leaves the pull request active, with auto-complete set and `mergeStatus`
+    /// `conflicts`.
+    fn auto_complete(
+        &self,
+        scenario: &mut Scenario,
+        (services, merged): (Services<'_>, &mut Option<Value>),
+        call: &Call<'_>,
+    ) -> Result<bool, Response> {
+        // A retry after another write to the pull request keeps a merge an earlier attempt made.
+        if scenario.pull_request["status"] != "active"
+            || (merged.is_none()
+                && (scenario.imported
+                    || scenario.pull_request["autoCompleteSetBy"].is_null()
+                    || !policies_pass(services.policies, scenario, call, true)))
+        {
+            return Ok(false);
+        }
+        let source = scenario.pull_request["sourceRefName"]
+            .as_str()
+            .expect("a pull request names its source branch");
+        let head = services.git.repository(call)?.refs.get(source).cloned();
+        let mut completed = scenario.pull_request.clone();
+        let (date, seconds) = service_time(&self.clock)?;
+        pull_requests::update(&mut completed, &json!({ "status": "completed" }), &date)?;
+        if merged.is_none() {
+            let now = Stamp {
+                date: date.clone(),
+                seconds,
+            };
+            let others = self.active_branches(call, Some(&call_key(call)));
+            match pull_requests::complete(services.git, call, &completed, head, &others, &now) {
+                Ok(fields) => *merged = Some(fields),
+                Err(response) if conflicts(&response) => {
+                    scenario.pull_request["mergeStatus"] = json!("conflicts");
+                    return Ok(true);
+                }
+                Err(response) => return Err(response),
+            }
+        }
+        // A rebase moves the source branch, which gives the pull request an iteration.
+        if let Ok(repository) = services.git.repository(call)
+            && let Some(iteration) = next_iteration(scenario, &repository, &date)
+        {
+            record_iteration(scenario, iteration);
+        }
+        let fields = merged.as_ref().and_then(Value::as_object);
+        for (field, value) in fields.expect("completion returns fields") {
+            completed[field] = value.clone();
+        }
+        scenario.pull_request = completed;
+        Ok(true)
     }
 
     /// Posts a status to, or removes statuses from, the pull request's evidence.
@@ -1173,16 +1242,28 @@ fn evaluate(policies: &Policies, scenario: &Scenario, call: &Call<'_>) -> Vec<Va
     policies.evaluate(call, &scenario.pull_request, statuses)
 }
 
-/// Whether every blocking evaluation of a pull request created through the API is approved or
-/// doesn't apply.
-fn policies_pass(policies: &Policies, scenario: &Scenario, call: &Call<'_>) -> bool {
+/// Whether every blocking evaluation, or with `optional` every evaluation, of a pull request
+/// created through the API is approved or doesn't apply.
+fn policies_pass(
+    policies: &Policies,
+    scenario: &Scenario,
+    call: &Call<'_>,
+    optional: bool,
+) -> bool {
     evaluate(policies, scenario, call).iter().all(|evaluation| {
-        evaluation["configuration"]["isBlocking"] != true
+        (!optional && evaluation["configuration"]["isBlocking"] != true)
             || matches!(
                 evaluation["status"].as_str(),
                 Some("approved" | "notApplicable")
             )
     })
+}
+
+/// Whether a completion failed on a merge conflict.
+fn conflicts(response: &Response) -> bool {
+    response.status() == StatusCode::CONFLICT
+        && serde_json::from_slice::<Value>(response.body())
+            .is_ok_and(|body| body["typeKey"] == "PullRequestMergeConflicts")
 }
 
 /// Records one notification for each distinct imported actor or reviewer that the comment
