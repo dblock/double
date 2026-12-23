@@ -53,6 +53,7 @@ pub(crate) struct Push {
 struct Input {
     comment: String,
     changes: Vec<Change>,
+    parents: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -88,7 +89,7 @@ pub(crate) fn push(
         || input.ref_updates[0].new_object_id.is_some()
     {
         return Err(unsupported(
-            "A push supports one branch ref update and 1 to 16 linear commits, without an explicit newObjectId.",
+            "A push supports one branch ref update and 1 to 16 commits, without an explicit newObjectId.",
         ));
     }
     let update = &input.ref_updates[0];
@@ -112,8 +113,14 @@ pub(crate) fn push(
     let mut parent = (previous != ZERO).then(|| previous.to_owned());
     let mut commits = Vec::new();
     for input in &input.commits {
-        let prior = parent.as_ref().and_then(|id| repository.commits.get(id));
-        let commit = create(prior, input, &date, seconds)?;
+        let parents = parents(repository, parent.as_deref(), input.parents.as_deref())?;
+        let prior = parents.first().map(|id| {
+            repository
+                .commits
+                .get(id)
+                .expect("a first parent is a stored commit")
+        });
+        let commit = create(prior, parents, input, &date, seconds)?;
         let stored = store(repository, commit);
         parent = Some(
             stored["commitId"]
@@ -155,8 +162,39 @@ pub(crate) fn record(
     result
 }
 
+/// The parents of a pushed commit: the branch head or the push's previous commit, followed by the
+/// other existing commits that `parents` names.
+fn parents(
+    repository: &Repository,
+    previous: Option<&str>,
+    requested: Option<&[String]>,
+) -> Result<Vec<String>, Response> {
+    let Some(requested) = requested else {
+        return Ok(previous.map(str::to_owned).into_iter().collect());
+    };
+    if requested.first().map(String::as_str) != previous {
+        return Err(unsupported(
+            "A pushed commit's first parent must be the ref update's oldObjectId, or the commit before it in the push.",
+        ));
+    }
+    for (index, id) in requested.iter().enumerate().skip(1) {
+        if !object_id(id) || requested[..index].contains(id) {
+            return Err(invalid(
+                "Commit parents must be distinct 40-digit lowercase hexadecimal commit IDs.",
+            ));
+        }
+        if !repository.commits.contains_key(id) {
+            return Err(invalid(
+                "Each commit parent must name a commit in the repository.",
+            ));
+        }
+    }
+    Ok(requested.to_vec())
+}
+
 fn create(
     parent: Option<&Commit>,
+    parents: Vec<String>,
     input: &Input,
     date: &str,
     seconds: i64,
@@ -188,15 +226,7 @@ fn create(
     };
     Draft {
         files,
-        parents: parent
-            .map(|commit| {
-                commit.metadata["commitId"]
-                    .as_str()
-                    .expect("commit ID")
-                    .to_owned()
-            })
-            .into_iter()
-            .collect(),
+        parents,
         comment: &input.comment,
         counts,
         author: stamp.clone(),

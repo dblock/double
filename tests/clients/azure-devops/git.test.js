@@ -670,3 +670,63 @@ test("completing branches with unrelated histories, more than one merge base, or
   }
   assert.deepEqual(await merging.heads(), before);
 });
+
+// Pushes - Create: GitCommitRef.parents lists a commit's parent IDs, so a push can record a merge commit.
+test("the released client pushes merge commits with the parents each commit names", { timeout: 30000 }, async (t) => {
+  const { git, id, project } = await setup(t);
+  const { commit: base } = await history(git, id, project);
+  const pushed = async (branch, old, comment, path, content) =>
+    (await git.createPush(push(branch, old, comment, path, content), id, project)).commits[0].commitId;
+  const target = await pushed(main, base, "Main change", "/main.txt", "Main\n");
+  const source = await pushed(feature, base, "Add feature", "/feature.txt", "Feature\n");
+  const files = { "README.md": "Initial content\n", "feature.txt": "Feature\n", "main.txt": "Main\n" };
+  const mergeId = commitHash(tree(files), [target, source], "Merge the feature");
+  const merge = push(main, target, "Merge the feature", "/feature.txt", "Feature\n");
+  merge.commits[0].parents = [target, source];
+  merge.commits.push({ comment: "Merge the base again", parents: [mergeId, base], changes: [
+    { changeType: 1, item: { path: "/after.txt" }, newContent: { content: "After\n", contentType: 0 } },
+  ] });
+  const afterId = commitHash(tree({ ...files, "after.txt": "After\n" }), [mergeId, base], "Merge the base again");
+  // A later parent may also be a commit that this push created earlier.
+  merge.commits.push({ comment: "Merge the first merge", parents: [afterId, mergeId], changes: [
+    { changeType: 1, item: { path: "/last.txt" }, newContent: { content: "Last\n", contentType: 0 } },
+  ] });
+  const lastId = commitHash(tree({ ...files, "after.txt": "After\n", "last.txt": "Last\n" }), [afterId, mergeId], "Merge the first merge");
+  const result = await git.createPush(merge, id, project);
+  assert.deepEqual(result.commits.map(({ commitId, parents }) => [commitId, parents]),
+    [[mergeId, [target, source]], [afterId, [mergeId, base]], [lastId, [afterId, mergeId]]]);
+  assert.equal(result.refUpdates[0].newObjectId, lastId);
+  const stored = await git.getCommit(mergeId, id, project);
+  assert.deepEqual([stored.parents, stored.changeCounts], [[target, source], { Add: 1, Edit: 0, Delete: 0 }]);
+  assert.deepEqual((await git.getCommit(afterId, id, project)).parents, [mergeId, base]);
+  assert.equal((await item(git, id, project, afterId, "/feature.txt")).content, "Feature\n");
+  // The source commit is an ancestor through the merge commit's second parent, so the feature branch fast-forwards.
+  const [ahead] = await git.updateRefs([{ name: feature, oldObjectId: source, newObjectId: lastId }], id, project);
+  assert.equal(ahead.success, true);
+});
+
+test("a pushed commit whose first parent isn't the branch head, or whose parents are unknown or repeated, changes nothing", { timeout: 30000 }, async (t) => {
+  const { git, id, project } = await setup(t);
+  const { commit: base } = await history(git, id, project);
+  const target = (await git.createPush(push(main, base, "Main change", "/main.txt", "Main\n"), id, project)).commits[0].commitId;
+  const before = await git.getRefs(id, project);
+  const attempt = (oldObjectId, parents, branch = main) => {
+    const input = push(branch, oldObjectId, "Merge", "/merge.txt", "Merge\n");
+    input.commits[0].parents = parents;
+    return git.createPush(input, id, project);
+  };
+  const firstParent = "A pushed commit's first parent must be the ref update's oldObjectId, or the commit before it in the push.";
+  for (const parents of [[base, target], [target.toUpperCase(), base], [], ["f".repeat(40)]]) {
+    await assert.rejects(attempt(target, parents), { statusCode: 501, message: firstParent });
+  }
+  await assert.rejects(attempt(zero, [base], "refs/heads/merged"), { statusCode: 501, message: firstParent });
+  await assert.rejects(attempt(target, [target, "f".repeat(40)]),
+    { statusCode: 400, message: "Each commit parent must name a commit in the repository." });
+  for (const parents of [[target, base, base], [target, target], [target, base.toUpperCase()]]) {
+    await assert.rejects(attempt(target, parents),
+      { statusCode: 400, message: "Commit parents must be distinct 40-digit lowercase hexadecimal commit IDs." });
+  }
+  assert.deepEqual(await git.getRefs(id, project), before);
+  const root = await attempt(zero, [], "refs/heads/root");
+  assert.deepEqual(root.commits[0].parents, []);
+});
