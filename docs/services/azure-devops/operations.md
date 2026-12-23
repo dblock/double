@@ -2,7 +2,7 @@
 
 The [provider](../../../crates/azure-double-devops/src/lib.rs) registers the following routes on `Host::DevOps`. Apart from the [agent routes](#self-hosted-agents-and-jobs), ordinary operations require API version `7.1` in the query string or `Accept` header, and [policy evaluations](#policy) require `7.1-preview.1`. The four discovery `OPTIONS` routes also accept an omitted version, as sent by the released client. An explicit unsupported version returns `501`. Discovery advertises a maximum and released version of `7.1`, allowing the unmodified client to negotiate down from its generated `7.2-preview` requests. The policy location advertises a released version of `0.0`, so the client negotiates the preview version.
 
-The suites use `azure-devops-node-api` 17.0.2. Rows that refer to the extension suite identify the separate checks that require the Request Review VSIX; they do not imply those checks run in the default project and Git suites. A local client check is not a comparison with the live service; see [evidence and boundaries](evidence.md).
+The suites use `azure-devops-node-api` 17.0.2. Rows that refer to the extension suite identify the separate checks that require the Request Review VSIX; they do not imply those checks run in the default project and Git suites. Apart from the agent routes and static assets, the routes accept the fictional marker or a [Microsoft Entra access token](projects.md#authenticate-with-a-microsoft-entra-token) for Azure DevOps from this instance's authority, which the [Entra suite](../../../tests/clients/azure-devops/entra.test.js) checks with the released client. A local client check is not a comparison with the live service; see [evidence and boundaries](evidence.md).
 
 ## Discovery and projects
 

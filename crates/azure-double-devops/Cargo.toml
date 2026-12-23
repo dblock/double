@@ -14,6 +14,8 @@ provider = true
 [dependencies]
 base64 = { workspace = true }
 azure-double-ambient = { version = "0.1.0", path = "../azure-double-ambient" }
+azure-double-bearer = { version = "0.1.0", path = "../azure-double-bearer" }
+azure-double-directory = { version = "0.1.0", path = "../azure-double-directory" }
 azure-double-provider = { version = "0.1.0", path = "../azure-double-provider" }
 azure-double-state = { version = "0.1.0", path = "../azure-double-state" }
 percent-encoding = { workspace = true }

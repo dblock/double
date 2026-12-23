@@ -42,6 +42,7 @@ fn released_node_client_scenarios() {
             "git.test.js",
             "reads.test.js",
             "evidence.test.js",
+            "entra.test.js",
             "extension.test.js",
         ])
         .current_dir(scenarios)
