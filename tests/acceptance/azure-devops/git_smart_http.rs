@@ -822,6 +822,33 @@ fn test_push_merge_then_delete_branches() {
     assert_eq!(rest(&f, "refs")["count"], 2);
 }
 
+fn test_push_to_pull_request_source_adds_iteration() {
+    let f = Fixture::new("push-iteration");
+    let base = f.push(MAIN, ZERO, "/fixture.txt", "add", "remote content\n");
+    f.branch("refs/heads/review", &base);
+    let created = f.api(
+        "POST",
+        &format!("{}/pullRequests", f.rest),
+        &json!({ "sourceRefName": "refs/heads/review", "targetRefName": MAIN, "title": "Review" }),
+    );
+    let id = &created["pullRequestId"];
+    success(&f.clone(Auth::Header(""), &[]));
+    success(&f.local(&["switch", "-q", "review"]));
+    let tip = commit(&f, "review.txt", Some("review\n"), "Review");
+    success(&push(&f, &["origin", "review"]));
+    let iterations = rest(&f, &format!("pullRequests/{id}/iterations"));
+    assert_eq!(iterations["count"], 2);
+    let pushed = &iterations["value"][1];
+    assert_eq!(pushed["id"], 2);
+    assert_eq!(pushed["sourceRefCommit"]["commitId"], tip.as_str());
+    assert_eq!(pushed["targetRefCommit"]["commitId"], base.as_str());
+    assert_eq!(pushed["commonRefCommit"]["commitId"], base.as_str());
+    assert_eq!(
+        rest(&f, &format!("pullRequests/{id}"))["lastMergeSourceCommit"]["commitId"],
+        tip.as_str()
+    );
+}
+
 fn test_push_streams_a_large_pack_after_the_probe() {
     use std::fmt::Write as _;
 
@@ -1038,6 +1065,9 @@ fn main() {
             }
             "test_push_fast_forward_then_force" => test_push_fast_forward_then_force(),
             "test_push_merge_then_delete_branches" => test_push_merge_then_delete_branches(),
+            "test_push_to_pull_request_source_adds_iteration" => {
+                test_push_to_pull_request_source_adds_iteration();
+            }
             "test_push_refuses_what_the_store_cannot_hold" => {
                 test_push_refuses_what_the_store_cannot_hold();
             }

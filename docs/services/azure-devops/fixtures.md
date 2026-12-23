@@ -48,7 +48,7 @@ The document may also carry `iterations`, `statuses`, and `policyEvaluations` fo
 
 A client tells the current check from a stale one by taking the highest iteration ID and keeping the statuses with that `iterationId`. `scenario show` exports the seeded and posted statuses with the other evidence and fields, without status IDs, so the document imports again with the statuses renumbered from `1`.
 
-An evaluation seeded without a `configuration` returns none. A pull request created through the API has no statuses or evaluations, and its iterations read and status writes return `501`. An imported pull request has no Git repository, so completing it returns `501`; see [operations](operations.md).
+An evaluation seeded without a `configuration` returns none. A pull request created through the API has no statuses or evaluations, and its status writes return `501`; its [iterations](operations.md#git-and-review) come from its branches. An imported pull request has no Git repository, so completing it returns `501`; see [operations](operations.md).
 
 A pull request ID names one pull request in its organization, so a fixture that reuses an ID held by another repository of the organization is refused. An imported repository answers the pull request list without a Git repository created through the API.
 

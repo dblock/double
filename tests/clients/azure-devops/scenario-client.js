@@ -43,7 +43,7 @@ function unseeded() {
   return env;
 }
 
-async function setClock(portal, instant) {
+export async function setClock(portal, instant) {
   const clockUrl = new URL("api/management/time", portal);
   const clock = await fetch(clockUrl);
   assert.equal(clock.status, 200);

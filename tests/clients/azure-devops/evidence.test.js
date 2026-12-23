@@ -62,6 +62,7 @@ const passwords = () => [sdk.getPersonalAccessTokenHandler(marker), sdk.getBasic
 async function checkGitEvidence(git) {
   const iterations = await git.getPullRequestIterations(repository, 101, name, false);
   assert.deepEqual(iterations.map(({ id, sourceRefCommit }) => [id, sourceRefCommit.commitId]), [[1, first], [2, second]]);
+  assert.deepEqual(await git.getPullRequestIteration(repository, 101, 2, name), iterations[1]);
   const statuses = await git.getPullRequestStatuses(repository, 101, name);
   assert.deepEqual(
     statuses.map(({ id, iterationId, state, context }) => [id, iterationId, state, context]),
@@ -154,7 +155,7 @@ test("a created pull request that shares an imported ID never borrows its eviden
   assert.equal(created.pullRequestId, 1);
   const git = await api.getGitApi();
   await assert.rejects((await api.getPolicyApi()).getPolicyEvaluations(name, artifact), { statusCode: 501 });
-  await assert.rejects(git.getPullRequestIterations(created.repository.id, 1, name, false), { statusCode: 501 });
+  assert.deepEqual((await git.getPullRequestIterations(created.repository.id, 1, name, false)).map(iteration => iteration.id), [1]);
   assert.deepEqual(await git.getPullRequestStatuses(created.repository.id, 1, name), []);
   assert.equal((await git.getPullRequestIterations(repository, 1, name, false)).length, 2);
 });

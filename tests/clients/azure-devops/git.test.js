@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import types from "azure-devops-node-api/interfaces/GitInterfaces.js";
-import { client, createProject, instant, marker, push, start, zero } from "./scenario-client.js";
+import { client, createProject, instant, marker, push, setClock, start, zero } from "./scenario-client.js";
 
 const main = "refs/heads/main";
 const feature = "refs/heads/review-demo";
@@ -441,7 +441,7 @@ test("the released client reads a created repository by name and keeps names uni
 // Pull Requests - Update, GitPullRequestMergeStrategy: the target branch has "Main change" and the source branch
 // "Add feature" then "Edit readme", each on a different file, so every strategy merges without a conflict.
 async function mergeable(t, { conflict = false } = {}) {
-  const { git, id, project } = await setup(t);
+  const { git, id, project, devOps, portal } = await setup(t);
   const { commit: base } = await history(git, id, project);
   const pushed = async (branch, old, comment, path, content, changeType) =>
     (await git.createPush(push(branch, old, comment, path, content, changeType), id, project)).commits[0].commitId;
@@ -454,7 +454,7 @@ async function mergeable(t, { conflict = false } = {}) {
   }, id, pullRequestId, project);
   const heads = async () => Object.fromEntries((await git.getRefs(id, project, "heads/")).map(ref => [ref.name, ref.objectId]));
   const read = async (commitId, path) => (await item(git, id, project, commitId, path)).content;
-  return { git, id, project, base, target, added, source, pullRequestId, complete, heads, read };
+  return { git, id, project, devOps, portal, base, target, added, source, pullRequestId, complete, heads, read };
 }
 
 const tree = files => hash("tree", Buffer.concat(Object.keys(files).sort().map(name => entry("100644", name, hash("blob", files[name])))));
@@ -729,4 +729,55 @@ test("a pushed commit whose first parent isn't the branch head, or whose parents
   assert.deepEqual(await git.getRefs(id, project), before);
   const root = await attempt(zero, [], "refs/heads/root");
   assert.deepEqual(root.commits[0].parents, []);
+});
+
+// Pull Request Iterations - List and Get: GitPullRequestIteration says iterations "are created as a result of creating
+// and pushing updates to a pull request", with the source, target, and common commits of each.
+test("a pull request created through the API has an iteration at creation and one for each new source head", { timeout: 30000 }, async (t) => {
+  const { git, id, project, devOps, portal, base, target, source, pullRequestId, heads } = await mergeable(t);
+  const iterations = () => git.getPullRequestIterations(id, pullRequestId, project, false);
+  const commits = iteration => [iteration.id, iteration.sourceRefCommit.commitId, iteration.targetRefCommit.commitId,
+    iteration.commonRefCommit.commitId, iteration.createdDate.toISOString()];
+  const created = "2030-01-02T03:04:05.000Z";
+  assert.deepEqual((await iterations()).map(commits), [[1, source, target, base, created]]);
+
+  const moved = (await git.createPush(push(main, target, "Main again", "/again.txt", "Again\n"), id, project)).commits[0].commitId;
+  assert.equal((await iterations()).length, 1);
+
+  const [pushedAt, updatedAt] = ["2030-01-03T00:00:00.000Z", "2030-01-04T00:00:00.000Z"];
+  await setClock(portal, pushedAt);
+  const pushed = (await git.createPush(push(feature, source, "Next", "/next.txt", "Next\n"), id, project)).commits[0].commitId;
+  await git.updateRefs([{ name: "refs/heads/side", oldObjectId: zero, newObjectId: pushed }], id, project);
+  const side = (await git.createPush(push("refs/heads/side", pushed, "Side", "/side.txt", "Side\n"), id, project)).commits[0].commitId;
+  await setClock(portal, updatedAt);
+  const [forward] = await git.updateRefs([{ name: feature, oldObjectId: pushed, newObjectId: side }], id, project);
+  assert.equal(forward.success, true);
+  const listed = await iterations();
+  assert.deepEqual(listed.map(commits),
+    [[1, source, target, base, created], [2, pushed, moved, base, pushedAt], [3, side, moved, base, updatedAt]]);
+  assert.deepEqual(await git.getPullRequestIteration(id, pullRequestId, 2, project), listed[1]);
+  // The released client turns a 404 into null, so the error is read without it.
+  const missing = await fetch(new URL(
+    `fabrikam/${project}/_apis/git/repositories/${id}/pullRequests/${pullRequestId}/iterations/4?api-version=7.1`, devOps),
+  { headers: { authorization: `Bearer ${marker}` } });
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json()).typeKey, "IterationNotFound");
+  await assert.rejects(git.getPullRequestIterations(id, pullRequestId, project, true), { statusCode: 501 });
+
+  const pullRequest = await git.getPullRequest(id, pullRequestId, project);
+  assert.deepEqual([pullRequest.lastMergeSourceCommit.commitId, pullRequest.lastMergeTargetCommit.commitId], [side, moved]);
+  assert.deepEqual(await heads(), { [main]: moved, [feature]: side, "refs/heads/side": side });
+});
+
+test("a completion adds an iteration to each active pull request whose source branch it moves", { timeout: 60000 }, async (t) => {
+  for (const mergeStrategy of [types.GitPullRequestMergeStrategy.Rebase, types.GitPullRequestMergeStrategy.RebaseMerge]) {
+    const { git, id, project, target, source, pullRequestId, complete, heads } = await mergeable(t);
+    const backport = await git.createPullRequest({ title: "Backport", sourceRefName: main, targetRefName: feature }, id, project);
+    await complete({ mergeStrategy });
+    const { [main]: merged, [feature]: rebased } = await heads();
+    const listed = async pullRequest => (await git.getPullRequestIterations(id, pullRequest, project, false))
+      .map(iteration => [iteration.id, iteration.sourceRefCommit.commitId, iteration.targetRefCommit.commitId]);
+    assert.deepEqual(await listed(pullRequestId), [[1, source, target], [2, rebased, merged]], `strategy ${mergeStrategy}`);
+    assert.deepEqual(await listed(backport.pullRequestId), [[1, target, source], [2, merged, rebased]], `strategy ${mergeStrategy}`);
+  }
 });

@@ -108,6 +108,9 @@ struct Scenario {
     pull_request: Value,
     /// The imported fixture's evidence, or none for a pull request created through the API.
     evidence: Option<Evidence>,
+    /// The iterations of a pull request created through the API, one for its creation and one for
+    /// each later source head. An imported fixture's iterations are in its evidence.
+    iterations: Vec<Value>,
     threads: Vec<Value>,
     notifications: Vec<Value>,
 }
@@ -253,6 +256,7 @@ impl Scenarios {
             actor: actor.clone(),
             pull_request,
             evidence: Some(evidence),
+            iterations: Vec::new(),
             threads: Vec::new(),
             notifications: Vec::new(),
         };
@@ -387,6 +391,9 @@ impl Scenarios {
             Ok(value) => value,
             Err(response) => return response,
         };
+        let created = value["creationDate"].as_str().expect("a creation date");
+        let first = pull_requests::iteration(repository, &value, 1, created)
+            .expect("a new pull request's source branch exists");
         loop {
             let snapshot = self.store.snapshot();
             let maximum = snapshot
@@ -413,6 +420,7 @@ impl Scenarios {
                 actor: pull_request["createdBy"].clone(),
                 pull_request: pull_request.clone(),
                 evidence: None,
+                iterations: vec![first.clone()],
                 threads: Vec::new(),
                 notifications: Vec::new(),
             };
@@ -530,6 +538,43 @@ impl Scenarios {
             }
         }
         repositories
+    }
+
+    /// Gives each active pull request created through the API in the repository at
+    /// `[organization, project ID, repository ID]` a new iteration when its source branch has moved
+    /// since its last one. Git writes call it after they store the repository, and pull request
+    /// creation after it stores the pull request, so neither misses the other. Each attempt reads
+    /// the repository after the pull request, so a slower call can't record an older head after a
+    /// newer one.
+    pub(crate) fn follow(&self, git: &Git, scope: [Option<&str>; 3]) {
+        let Ok((date, _seconds)) = service_time(&self.clock) else {
+            return;
+        };
+        for (key, item) in self.store.snapshot().iter() {
+            if !in_repository(&item.value, scope) {
+                continue;
+            }
+            while let Some(current) = self.store.get(key) {
+                if current.value.pull_request["status"] != "active" {
+                    break;
+                }
+                let Some(iteration) = git
+                    .at(scope)
+                    .and_then(|repository| next_iteration(&current.value, &repository, &date))
+                else {
+                    break;
+                };
+                let mut next = (*current.value).clone();
+                record_iteration(&mut next, iteration);
+                if self
+                    .store
+                    .put(key, next, Precondition::Matches(current.version))
+                    .is_ok()
+                {
+                    break;
+                }
+            }
+        }
     }
 
     /// The branches that active pull requests of the call's repository, other than the one stored
@@ -681,6 +726,9 @@ impl Scenarios {
                 .put(&key, next, Precondition::Matches(current.version))
                 .is_ok()
             {
+                if merged.is_some() {
+                    self.follow(git, scope(call));
+                }
                 return match call.route {
                     "devops.reviewers.reset" | "devops.reviewer.delete" | "devops.label.delete" => {
                         Response::new(azure_double_provider::Bytes::new())
@@ -809,7 +857,10 @@ impl Scenarios {
             return Ok(scenario.pull_request.clone());
         }
         if merged.is_none() {
-            let now = Stamp { date, seconds };
+            let now = Stamp {
+                date: date.clone(),
+                seconds,
+            };
             let others = self.active_branches(call, Some(&call_key(call)));
             *merged = Some(pull_requests::complete(
                 git,
@@ -819,6 +870,12 @@ impl Scenarios {
                 &others,
                 &now,
             )?);
+        }
+        // A rebase moves the source branch, which gives the pull request an iteration.
+        if let Ok(repository) = git.repository(call)
+            && let Some(iteration) = next_iteration(scenario, &repository, &date)
+        {
+            record_iteration(scenario, iteration);
         }
         let fields = merged.as_ref().and_then(Value::as_object);
         for (field, value) in fields.expect("completion returns fields") {
@@ -921,6 +978,40 @@ impl Scenarios {
     }
 }
 
+impl Scenario {
+    /// The fixture's seeded iterations, or those of a pull request created through the API.
+    fn iterations(&self) -> &[Value] {
+        self.evidence
+            .as_ref()
+            .map_or(&self.iterations, |evidence| &evidence.iterations)
+    }
+}
+
+/// The next iteration of a pull request created through the API, when its source branch in
+/// `repository` has a head other than its last iteration's source commit.
+fn next_iteration(scenario: &Scenario, repository: &GitRepository, date: &str) -> Option<Value> {
+    let last = scenario.iterations.last()?;
+    let source = scenario.pull_request["sourceRefName"].as_str()?;
+    if repository.refs.get(source).map(String::as_str)
+        == last["sourceRefCommit"]["commitId"].as_str()
+    {
+        return None;
+    }
+    let id = last["id"].as_u64()?.checked_add(1)?;
+    pull_requests::iteration(repository, &scenario.pull_request, id, date)
+}
+
+/// Appends `iteration` and makes the pull request's last merge commits its source and target
+/// commits.
+fn record_iteration(scenario: &mut Scenario, iteration: Value) {
+    let pull_request = &mut scenario.pull_request;
+    pull_request["lastMergeSourceCommit"] = iteration["sourceRefCommit"].clone();
+    if let Some(target) = iteration.get("targetRefCommit") {
+        pull_request["lastMergeTargetCommit"] = target.clone();
+    }
+    scenario.iterations.push(iteration);
+}
+
 /// The response to a read of the pull request, or none when the call changes it.
 fn read(scenario: &Scenario, call: &Call<'_>) -> Option<Response> {
     let reviewers = scenario.pull_request["reviewers"]
@@ -934,17 +1025,26 @@ fn read(scenario: &Scenario, call: &Call<'_>) -> Option<Response> {
         }
         "devops.labels.list" => collection(pull_requests::labels(&scenario.pull_request)),
         "devops.iterations.list" => {
-            let Some(evidence) = &scenario.evidence else {
-                return Some(unsupported(
-                    "Iterations are listed only for imported pull requests, and this one was created through the API.",
-                ));
-            };
+            let iterations = scenario.iterations();
             match decoded_query(call, "includeCommits") {
-                Ok(None) => collection(&evidence.iterations),
-                Ok(Some(include)) if include == "false" => collection(&evidence.iterations),
+                Ok(None) => collection(iterations),
+                Ok(Some(include)) if include == "false" => collection(iterations),
                 Ok(Some(_)) => unsupported(
                     "Iteration commits are outside this scenario. Send includeCommits=false.",
                 ),
+                Err(response) => response,
+            }
+        }
+        "devops.iteration.get" => {
+            let iterations = scenario.iterations();
+            match index_by_id(
+                iterations,
+                call.param("iterationId")
+                    .expect("the route captures an iteration"),
+                "IterationNotFound",
+                "This pull request has no iteration with this ID.",
+            ) {
+                Ok(index) => json_response(StatusCode::OK, &iterations[index]),
                 Err(response) => response,
             }
         }
@@ -1089,7 +1189,7 @@ fn in_scope(scenario: &Scenario, call: &Call<'_>) -> bool {
 }
 
 /// The call's `[organization, project ID, repository ID]`.
-fn scope<'a>(call: &'a Call<'_>) -> [Option<&'a str>; 3] {
+pub(crate) fn scope<'a>(call: &'a Call<'_>) -> [Option<&'a str>; 3] {
     ["organization", "projectId", "repositoryId"].map(|name| call.param(name))
 }
 

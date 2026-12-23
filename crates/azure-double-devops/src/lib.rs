@@ -175,7 +175,15 @@ impl DevOps {
             | "devops.commits.get"
             | "devops.items.get" => self.handle_git(call),
             "devops.pullRequests.create" => match self.git.repository(call) {
-                Ok(repository) => self.scenarios.create(&repository, call),
+                Ok(repository) => {
+                    let response = self.scenarios.create(&repository, call);
+                    // A Git write between the repository read and the store missed the new pull
+                    // request, so its source branch may have moved since its first iteration.
+                    if response.status().is_success() {
+                        self.scenarios.follow(&self.git, scenarios::scope(call));
+                    }
+                    response
+                }
                 Err(response) => response,
             },
             "devops.pullRequests.list" => match self.git.repository(call) {
@@ -194,7 +202,7 @@ impl DevOps {
 }
 
 /// The routes that read or change one stored pull request.
-const PULL_REQUEST_ROUTES: [&str; 22] = [
+const PULL_REQUEST_ROUTES: [&str; 23] = [
     "devops.pullRequest.get",
     "devops.pullRequest.update",
     "devops.statuses.list",
@@ -204,6 +212,7 @@ const PULL_REQUEST_ROUTES: [&str; 22] = [
     "devops.labels.create",
     "devops.label.delete",
     "devops.iterations.list",
+    "devops.iteration.get",
     "devops.threads.get",
     "devops.threads.create",
     "devops.thread.get",
@@ -299,8 +308,8 @@ impl Provider for DevOps {
             ("devops.pullRequests.byProject", Method::GET, "/{organization}/{projectId}/_apis/git/pullRequests"),
             ("devops.statuses.list", Method::GET,
                 "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/statuses"),
-            ("devops.iterations.list", Method::GET,
-                "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/iterations"),
+            ("devops.iterations.list", Method::GET, "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/iterations"),
+            ("devops.iteration.get", Method::GET, "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/iterations/{iterationId}"),
             ("devops.evaluations.list", Method::GET, "/{organization}/{projectId}/_apis/policy/evaluations"),
             ("devops.repositories.create", Method::POST, "/{organization}/{projectId}/_apis/git/repositories"),
             ("devops.repositories.list", Method::GET, "/{organization}/{projectId}/_apis/git/repositories"),

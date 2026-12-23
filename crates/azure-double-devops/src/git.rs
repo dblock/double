@@ -72,6 +72,13 @@ impl Git {
             .ok_or_else(|| not_found("RepositoryNotFound"))
     }
 
+    /// The repository at `[organization, project ID, repository ID]`.
+    pub(crate) fn at(&self, scope: [Option<&str>; 3]) -> Option<Arc<Repository>> {
+        self.store
+            .get(&json!(scope).to_string())
+            .map(|item| item.value)
+    }
+
     /// Whether the call's repository segment is the ID of a created repository.
     pub(crate) fn holds(&self, call: &Call<'_>) -> bool {
         self.store.get(&repository_key(call)).is_some()
@@ -203,6 +210,7 @@ impl Git {
                 .put(&key, next, Precondition::Matches(current.version))
                 .is_ok()
             {
+                scenarios.follow(self, crate::scenarios::scope(call));
                 let status = if call.route == "devops.refs.update" {
                     StatusCode::OK
                 } else {

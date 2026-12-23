@@ -98,7 +98,9 @@ pub(crate) fn handle(
             repository.metadata["id"].as_str(),
         ];
         let in_review = || scenarios.active_branches_in(scope, None);
-        return receive::receive(git, (&key, &repository), &in_review, call);
+        let response = receive::receive(git, (&key, &repository), &in_review, call);
+        scenarios.follow(git, scope);
+        return response;
     }
     if !call
         .request

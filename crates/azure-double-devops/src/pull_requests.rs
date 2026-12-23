@@ -63,6 +63,34 @@ pub(crate) fn create(
     Ok(value)
 }
 
+/// The iteration `id` of `pull_request` at the repository's current branch heads, created at
+/// `date`, or none when its source branch doesn't exist. `commonRefCommit` is the merge base, left
+/// out when the branches have none or more than one.
+pub(crate) fn iteration(
+    repository: &Repository,
+    pull_request: &Value,
+    id: u64,
+    date: &str,
+) -> Option<Value> {
+    let head = |field: &str| {
+        let name = pull_request[field]
+            .as_str()
+            .expect("a pull request names its branches");
+        repository.refs.get(name)
+    };
+    let source = head("sourceRefName")?;
+    let mut iteration = json!({
+        "id": id, "sourceRefCommit": { "commitId": source }, "createdDate": date,
+    });
+    if let Some(target) = head("targetRefName") {
+        iteration["targetRefCommit"] = json!({ "commitId": target });
+        if let Ok(base) = merges::merge_base(repository, source, target) {
+            iteration["commonRefCommit"] = json!({ "commitId": base });
+        }
+    }
+    Some(iteration)
+}
+
 pub(crate) fn assign(
     reviewers: &mut Vec<Value>,
     call: &Call<'_>,

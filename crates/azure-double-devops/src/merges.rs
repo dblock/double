@@ -142,7 +142,11 @@ fn merge(
 
 /// The single best common ancestor of two commits: a common ancestor that isn't a parent of
 /// another common ancestor.
-fn merge_base(repository: &Repository, source: &str, target: &str) -> Result<String, Response> {
+pub(crate) fn merge_base(
+    repository: &Repository,
+    source: &str,
+    target: &str,
+) -> Result<String, Response> {
     let common: BTreeSet<&str> = ancestors(repository, source)
         .intersection(&ancestors(repository, target))
         .copied()
