@@ -1,6 +1,6 @@
 # Run a Self-Hosted Agent
 
-The Azure DevOps provider accepts the released [Azure Pipelines agent](https://github.com/microsoft/azure-pipelines-agent) 5.282.0. The agent registers in the `Default` pool with a personal access token, exchanges its signed client assertion for an access token, takes a queued job with `run.sh --once`, runs one [Command line](https://github.com/microsoft/azure-pipelines-tasks/tree/master/Tasks/CmdLineV2) `CmdLine@2` step, and reports its timeline, log, and result. Azure Double has no pipeline definitions or YAML; you queue the job and install the task with the management CLI.
+The Azure DevOps provider accepts the released [Azure Pipelines agent](https://github.com/microsoft/azure-pipelines-agent) 5.282.0. The agent registers in the `Default` pool with a personal access token, exchanges its signed client assertion for an access token, takes a queued job with `run.sh --once`, runs one [Command line](https://github.com/microsoft/azure-pipelines-tasks/tree/master/Tasks/CmdLineV2) `CmdLine@2` step, and reports its timeline, log, and result. Azure Double has no pipeline YAML, and [pipeline runs](pipelines.md) don't queue jobs; you queue the job and install the task with the management CLI.
 
 ## Start the Listener over HTTPS
 

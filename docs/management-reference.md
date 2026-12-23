@@ -21,6 +21,7 @@ command takes each field as an option, prints text by default, and prints the AP
 | `azure-double devops job show` | `GET /api/management/devops/jobs/{organization}/{requestId}` | no |
 | `azure-double devops task install` | `POST /api/management/devops/tasks/{organization}` | yes |
 | `azure-double devops pipeline create` | `POST /api/management/devops/pipelines/{organization}/{projectId}` | yes |
+| `azure-double devops pipeline run complete` | `POST /api/management/devops/pipelines/{organization}/{projectId}/{pipelineId}/runs/{runId}/complete` | yes |
 | `azure-double tenant import` | `POST /api/management/tenants` | yes |
 | `azure-double tenant list` | `GET /api/management/tenants` | no |
 | `azure-double tenant show` | `GET /api/management/tenants/{tenant}` | no |
@@ -244,6 +245,34 @@ Returns one JSON object with these fields, and its `etag` if it has a version:
 | `id` | integer | The pipeline ID. |
 | `name` | string | The pipeline's name. |
 | `projectId` | string | The project the pipeline is in. |
+
+## `azure-double devops pipeline run complete`
+
+Complete a queued pipeline run with the result a test chooses.
+
+- Request: `POST /api/management/devops/pipelines/{organization}/{projectId}/{pipelineId}/runs/{runId}/complete`
+- Changes state: yes
+- Version check: none. A request that sends `If-Match` gets `400 InvalidInput`.
+
+| Option | Field | Sent in | Type | Required | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--organization <text>` | `organization` | path | string | yes | The local Azure DevOps organization. |
+| `--project-id <text>` | `projectId` | path | string | yes | The ID of a project created through the Projects REST API. |
+| `--pipeline-id <text>` | `pipelineId` | path | string | yes | The pipeline ID 'devops pipeline create' returned. |
+| `--run-id <text>` | `runId` | path | string | yes | The run ID Runs - Run Pipeline returned. |
+| `--result <text>` | `result` | body | string | yes | succeeded, failed or canceled. |
+
+Returns one JSON object with these fields, and its `etag` if it has a version:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `id` | integer | The run ID, which is also its build ID. |
+| `name` | string | The run number. |
+| `pipelineId` | integer | The pipeline ID. |
+| `state` | string | completed. |
+| `result` | string | The result the run completed with. |
+| `createdDate` | string | When the run was queued, on the service clock. |
+| `finishedDate` | string | When the run completed, on the service clock. |
 
 ## `azure-double tenant import`
 

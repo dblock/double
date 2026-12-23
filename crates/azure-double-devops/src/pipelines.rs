@@ -1,8 +1,12 @@
-//! Pipelines a test registers with the management command `devops pipeline create`. A pipeline
-//! has no YAML and runs nothing. See docs/services/azure-devops/pipelines.md.
+//! Pipelines a test registers with the management command `devops pipeline create`, and the runs
+//! a client queues for them. A pipeline has no YAML and runs nothing. See
+//! docs/services/azure-devops/pipelines.md.
+
+mod runs;
 
 use std::collections::BTreeMap;
 
+use azure_double_ambient::ServiceClock;
 use azure_double_provider::http::{Method, StatusCode};
 use azure_double_provider::{
     Call, Field, Host, Kind, Manage, ManagementError, Operation, Output, Record, Reply, Response,
@@ -41,12 +45,14 @@ pub(crate) fn routes() -> Vec<Route> {
         operation: None,
         host: Host::DevOps,
     })
+    .chain(runs::routes())
     .collect()
 }
 
 #[derive(Debug)]
 pub(crate) struct Pipelines {
     store: Shared<Database>,
+    clock: ServiceClock,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -54,10 +60,11 @@ struct Database {
     organizations: BTreeMap<String, Organization>,
 }
 
-/// Pipeline IDs count up from 1 in each organization.
+/// Pipeline and run IDs count up from 1 in each organization. A run's ID is also its build's ID.
 #[derive(Clone, Debug, Default)]
 struct Organization {
     pipelines: BTreeMap<u64, Pipeline>,
+    runs: BTreeMap<u64, runs::Run>,
 }
 
 #[derive(Clone, Debug)]
@@ -99,9 +106,10 @@ impl Urls {
 }
 
 impl Pipelines {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(clock: ServiceClock) -> Self {
         Self {
             store: Shared::new(Database::default()),
+            clock,
         }
     }
 
@@ -118,14 +126,21 @@ impl Pipelines {
         match call.route {
             "devops.pipelines.locations" => area_locations(
                 "pipelines",
-                &[(
-                    "28e1305e-2afe-47bf-abaf-cbb0e6a91988",
-                    "pipelines",
-                    "{project}/_apis/{resource}/{pipelineId}",
-                    1,
-                )],
+                &[
+                    (
+                        "28e1305e-2afe-47bf-abaf-cbb0e6a91988",
+                        "pipelines",
+                        "{project}/_apis/{resource}/{pipelineId}",
+                        1,
+                    ),
+                    runs::LOCATION,
+                ],
             ),
             "devops.pipelines.list" => self.list_pipelines(call, organization),
+            "devops.pipelines.runs.create" => self.run_pipeline(call, organization),
+            "devops.pipelines.runs.list" | "devops.pipelines.runs.get" => {
+                self.read_runs(call, organization)
+            }
             _ => self.with_pipeline(call, organization, |_, id, pipeline, urls| {
                 json_response(StatusCode::OK, &urls.pipeline_json(id, pipeline))
             }),
@@ -179,6 +194,7 @@ impl Pipelines {
         let project = call.text("projectId").unwrap_or_default();
         Some(match call.operation {
             "devops.pipeline.create" => self.create(projects, call, organization, project),
+            "devops.pipeline.run.complete" => self.complete(call, organization, project),
             _ => return None,
         })
     }
@@ -290,14 +306,17 @@ const CREATE_OUTPUT: &[Field] = &[
 ];
 
 pub(crate) fn operations() -> Vec<Operation> {
-    vec![Operation {
-        id: "devops.pipeline.create",
-        noun: "devops pipeline",
-        verb: "create",
-        summary: "Register a pipeline, with no YAML, whose runs a client queues through the Pipelines REST API.",
-        method: Method::POST,
-        path: "/devops/pipelines/{organization}/{projectId}",
-        input: CREATE_INPUT,
-        output: Output::Item(CREATE_OUTPUT),
-    }]
+    vec![
+        Operation {
+            id: "devops.pipeline.create",
+            noun: "devops pipeline",
+            verb: "create",
+            summary: "Register a pipeline, with no YAML, whose runs a client queues through the Pipelines REST API.",
+            method: Method::POST,
+            path: "/devops/pipelines/{organization}/{projectId}",
+            input: CREATE_INPUT,
+            output: Output::Item(CREATE_OUTPUT),
+        },
+        runs::operation(),
+    ]
 }

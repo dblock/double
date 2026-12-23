@@ -1,6 +1,6 @@
-# Register Pipelines
+# Queue and Complete Pipeline Runs
 
-The Azure DevOps provider serves the [Pipelines](https://learn.microsoft.com/en-us/rest/api/azure/devops/pipelines/pipelines?view=azure-devops-rest-7.1) routes of the Pipelines REST API, so a client such as a merge tool built on the REST API can find the pipeline it queues validation runs for. Azure Double has no pipeline YAML and runs nothing: a pipeline is a name you register.
+The Azure DevOps provider serves the [Pipelines](https://learn.microsoft.com/en-us/rest/api/azure/devops/pipelines/pipelines?view=azure-devops-rest-7.1) and [Runs](https://learn.microsoft.com/en-us/rest/api/azure/devops/pipelines/runs?view=azure-devops-rest-7.1) routes of the Pipelines REST API, so a client such as a merge tool built on the REST API can queue a validation run and wait for its result. Azure Double has no pipeline YAML and runs nothing: a pipeline is a name you register, and a run stays `inProgress` until you complete it with the result your test needs. Runs don't queue [agent jobs](agents.md).
 
 ## Register a Pipeline
 
@@ -10,7 +10,7 @@ The Azure DevOps provider serves the [Pipelines](https://learn.microsoft.com/en-
 azure-double devops pipeline create --organization contoso --project-id 1738bcbe-0bb4-46d5-a2b8-c420b779897e --name Validate
 ```
 
-The command returns the pipeline's `id`. IDs count up from `1` in each organization. Registering a second pipeline with the same name in a project returns `409`. The command is in the [management reference](../../management-reference.md).
+The command returns the pipeline's `id`. IDs count up from `1` in each organization. Registering a second pipeline with the same name in a project returns `409`.
 
 ## Read a Pipeline
 
@@ -21,5 +21,28 @@ const pipelines = await connection.getPipelinesApi();
 const pipeline = await pipelines.getPipeline(project, pipelineId);
 const all = await pipelines.listPipelines(project);
 ```
+
+## Queue a Run
+
+A client queues a run with [Runs - Run Pipeline](https://learn.microsoft.com/en-us/rest/api/azure/devops/pipelines/runs/run-pipeline?view=azure-devops-rest-7.1):
+
+```javascript
+const run = await pipelines.runPipeline({
+  resources: { repositories: { self: { refName: "refs/heads/feature", version: commit } } },
+  variables: { mergeCheck: { value: "true" } },
+}, project, pipelineId);
+```
+
+The run starts `inProgress` with its `createdDate` from the [service clock](../../management.md#service-time). Its `id`, which is also its build ID, counts up from `1` in each organization. Its `name` follows the default run number format `yyyyMMdd.N`, where `N` counts the pipeline's runs on that day. The run echoes the `self` repository's `refName` and `version`, its `variables` and its `templateParameters`. Its `_links.web` URL points at the local organization but isn't served. [Runs - List](https://learn.microsoft.com/en-us/rest/api/azure/devops/pipelines/runs/list?view=azure-devops-rest-7.1) returns a pipeline's runs newest first, and [Runs - Get](https://learn.microsoft.com/en-us/rest/api/azure/devops/pipelines/runs/get?view=azure-devops-rest-7.1) returns one.
+
+## Complete a Run
+
+Set the run's result as `succeeded`, `failed` or `canceled`:
+
+```bash
+azure-double devops pipeline run complete --organization contoso --project-id 1738bcbe-0bb4-46d5-a2b8-c420b779897e --pipeline-id 1 --run-id 1 --result succeeded
+```
+
+The run becomes `completed` with that `result`, and its `finishedDate` comes from the service clock. Completing a run twice returns `409`. Both commands are in the [management reference](../../management-reference.md).
 
 The [operation coverage](operations.md#pipelines) lists the routes, the refused inputs, and the choices Azure Double makes without a published source.

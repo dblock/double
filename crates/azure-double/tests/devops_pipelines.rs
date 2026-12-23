@@ -1,5 +1,5 @@
-//! The `devops pipeline` commands: a test registers a pipeline that a client reads through the
-//! Pipelines REST API.
+//! The `devops pipeline` commands: a test registers a pipeline, a client queues runs through the
+//! Pipelines REST API, and the test completes each run with the result it chooses.
 
 use serde_json::{Value, json};
 
@@ -91,4 +91,62 @@ fn a_registered_pipeline_is_readable_and_its_name_unique() {
         &create_args("missing"),
         "No project with ID missing",
     );
+}
+
+#[test]
+fn pipeline_runs_complete_with_the_result_a_test_chooses() {
+    let organization = Organization::start();
+    let project = project(&organization);
+    create(&organization, &project);
+    let runs = format!("{project}/_apis/pipelines/1/runs?api-version=7.1");
+    let run = organization.json("POST", &runs, PAT, &json!({}));
+    assert_eq!(run["state"], "inProgress");
+
+    organization
+        .instance
+        .run_json(&["time", "set", "--instant", "2030-01-02T03:14:05Z"]);
+    let complete = |run: &'static str, result: &'static str| {
+        vec![
+            "devops",
+            "pipeline",
+            "run",
+            "complete",
+            "--organization",
+            "contoso",
+            "--project-id",
+            &project,
+            "--pipeline-id",
+            "1",
+            "--run-id",
+            run,
+            "--result",
+            result,
+        ]
+    };
+    let completed = organization.instance.run_json(&complete("1", "succeeded"));
+    assert_eq!(
+        completed,
+        json!({
+            "id": 1, "name": "20300102.1", "pipelineId": 1, "state": "completed",
+            "result": "succeeded", "createdDate": "2030-01-02T03:04:05Z",
+            "finishedDate": "2030-01-02T03:14:05Z",
+        })
+    );
+    let read = organization.json(
+        "GET",
+        &format!("{project}/_apis/pipelines/1/runs/1?api-version=7.1"),
+        PAT,
+        &Value::Null,
+    );
+    assert_eq!(read["result"], "succeeded");
+    assert_eq!(read["finishedDate"], "2030-01-02T03:14:05Z");
+
+    refused(&organization, &complete("1", "failed"), "already completed");
+    refused(
+        &organization,
+        &complete("1", "skipped"),
+        "succeeded, failed or canceled",
+    );
+    refused(&organization, &complete("2", "failed"), "has no run 2");
+    refused(&organization, &complete("one", "failed"), "are numbers");
 }
