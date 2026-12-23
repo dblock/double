@@ -7,7 +7,7 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -32,6 +32,61 @@ enum Auth {
     Header(&'static str),
     Bearer,
     Askpass { proactive: bool, wrong: bool },
+}
+
+/// The fixture's REST calls, which the driver also makes when Git runs it as a hook.
+struct Rest<'a> {
+    origin: &'a str,
+    root: &'a Path,
+}
+
+impl Rest<'_> {
+    fn curl(&self) -> Command {
+        let mut curl = Command::new("curl");
+        curl.env_clear()
+            .args([
+                "--disable",
+                "--noproxy",
+                "*",
+                "--silent",
+                "--show-error",
+                "--max-time",
+                "10",
+                "--cacert",
+            ])
+            .arg(self.root)
+            .args(["--header", &format!("Authorization: Bearer {MARKER}")]);
+        curl
+    }
+
+    fn call(&self, method: &str, path: &str, body: &Value) -> Value {
+        let mut curl = self.curl();
+        curl.args(["--fail-with-body", "--request", method]);
+        if !body.is_null() {
+            curl.args(["--json", &body.to_string()]);
+        }
+        let separator = if path.contains('?') { '&' } else { '?' };
+        let output = curl
+            .arg(format!("{}/{path}{separator}api-version=7.1", self.origin))
+            .output()
+            .expect("call the local fixture API");
+        assert!(
+            output.status.success(),
+            "fixture REST {method} {path}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        serde_json::from_slice(&output.stdout).expect("fixture response is JSON")
+    }
+}
+
+fn text_push(branch: &str, old: &str, path: &str, kind: &str, text: &str) -> Value {
+    json!({
+        "refUpdates": [{"name": branch, "oldObjectId": old}],
+        "commits": [{"comment": format!("Change {text:?}"), "changes": [{
+            "changeType": kind, "item": {"path": path},
+            "newContent": {"content": text, "contentType": "rawtext"}
+        }]}]
+    })
 }
 
 impl Fixture {
@@ -90,52 +145,18 @@ impl Fixture {
     }
 
     fn api(&self, method: &str, path: &str, body: &Value) -> Value {
-        let mut curl = Command::new("curl");
-        curl.env_clear()
-            .args([
-                "--disable",
-                "--noproxy",
-                "*",
-                "--silent",
-                "--show-error",
-                "--fail-with-body",
-                "--max-time",
-                "10",
-                "--cacert",
-            ])
-            .arg(&self.root)
-            .args([
-                "--request",
-                method,
-                "--header",
-                &format!("Authorization: Bearer {MARKER}"),
-            ]);
-        if !body.is_null() {
-            curl.args(["--json", &body.to_string()]);
+        Rest {
+            origin: &self.origin,
+            root: &self.root,
         }
-        let output = curl
-            .arg(format!("{}/{path}?api-version=7.1", self.origin))
-            .output()
-            .expect("call the local fixture API");
-        assert!(
-            output.status.success(),
-            "fixture REST {method} {path}: {}",
-            String::from_utf8_lossy(&output.stdout)
-        );
-        serde_json::from_slice(&output.stdout).expect("fixture response is JSON")
+        .call(method, path, body)
     }
 
     fn push(&self, branch: &str, old: &str, path: &str, kind: &str, text: &str) -> String {
         let response = self.api(
             "POST",
             &format!("{}/pushes", self.rest),
-            &json!({
-                "refUpdates": [{"name": branch, "oldObjectId": old}],
-                "commits": [{"comment": format!("Change {text:?}"), "changes": [{
-                    "changeType": kind, "item": {"path": path},
-                    "newContent": {"content": text, "contentType": "rawtext"}
-                }]}]
-            }),
+            &text_push(branch, old, path, kind, text),
         );
         response["commits"][0]["commitId"]
             .as_str()
@@ -581,34 +602,334 @@ fn test_clone_missing_project() {
     missing(&f, "Absent Workshop", &f.repository);
 }
 
-fn test_receive_pack_disabled_at_discovery() {
-    let f = Fixture::new("read-only");
-    f.push(MAIN, ZERO, "/fixture.txt", "add", "remote content\n");
-    let before = f.tip(MAIN);
+const AUTHOR: [&str; 4] = [
+    "-c",
+    "user.name=Fixture Author",
+    "-c",
+    "user.email=fixture@example.test",
+];
+
+fn commit(f: &Fixture, path: &str, text: Option<&str>, message: &str) -> String {
+    if let Some(text) = text {
+        let file = f.home.join("checkout").join(path);
+        fs::create_dir_all(file.parent().expect("file directory")).expect("create directory");
+        fs::write(&file, text).expect("write fixture file");
+        success(&f.local(&["add", path]));
+    } else {
+        success(&f.local(&["rm", "-q", path]));
+    }
+    success(&f.local(&[&AUTHOR[..], &["commit", "-q", "-m", message]].concat()));
+    f.rev("HEAD")
+}
+
+fn push(f: &Fixture, args: &[&str]) -> Output {
+    f.git(
+        Some("checkout"),
+        Some(Auth::Header("")),
+        &[&["push"][..], args].concat(),
+    )
+}
+
+fn rest(f: &Fixture, path: &str) -> Value {
+    f.api("GET", &format!("{}/{path}", f.rest), &Value::Null)
+}
+
+fn test_push_new_branch_with_several_commits() {
+    let f = Fixture::new("push-branch");
+    let notes = "shared line\n".repeat(40);
+    let base = f.push(MAIN, ZERO, "/notes.txt", "add", &notes);
     success(&f.clone(Auth::Header(""), &[]));
-    success(&f.local(&[
-        "-c",
-        "user.name=Fixture Author",
-        "-c",
-        "user.email=fixture@example.test",
-        "commit",
-        "--allow-empty",
-        "-m",
-        "Local child",
-    ]));
+    success(&f.local(&["switch", "-q", "-c", "feature"]));
+    // Editing a file the server has makes Git send a thin pack with a delta against it.
+    let edit = commit(
+        &f,
+        "notes.txt",
+        Some(&format!("{notes}added\n")),
+        "Edit notes",
+    );
+    let add = commit(
+        &f,
+        "docs/guide.md",
+        Some("# Guide\n"),
+        "Add guide\n\nWith a body.",
+    );
+    let tip = commit(&f, "notes.txt", None, "Remove notes");
+    let output = push(&f, &["origin", "feature"]);
+    success(&output);
+    let traffic = trace(&output);
+    assert!(traffic.contains("info/refs?service=git-receive-pack"));
+    assert!(traffic.contains("post /") && traffic.contains("/git-receive-pack"));
+    assert!(traffic.contains("unpack ok") && traffic.contains("ok refs/heads/feature"));
+    assert_eq!(f.tip("refs/heads/feature"), tip);
+    assert_eq!(f.tip(MAIN), base);
+
+    let pushed = rest(&f, &format!("commits/{add}"));
+    assert_eq!(pushed["parents"], json!([edit]));
+    assert_eq!(pushed["comment"], "Add guide\n\nWith a body.");
+    assert_eq!(pushed["author"]["email"], "fixture@example.test");
+    assert_eq!(
+        pushed["changeCounts"],
+        json!({"Add": 1, "Edit": 0, "Delete": 0})
+    );
+    assert_eq!(
+        rest(&f, &format!("commits/{tip}"))["changeCounts"]["Delete"],
+        1
+    );
+    let record = rest(&f, "pushes/2?includeCommits=16&includeRefUpdates=true");
+    assert_eq!(
+        record["refUpdates"],
+        json!([{"name": "refs/heads/feature", "oldObjectId": ZERO, "newObjectId": tip}])
+    );
+    assert_eq!(record["commits"].as_array().expect("push commits").len(), 3);
+    let item = rest(
+        &f,
+        "items?path=/docs/guide.md&versionDescriptor.version=feature&includeContent=true",
+    );
+    assert_eq!(item["content"], "# Guide\n");
+
+    let url = f.url(&f.project, &f.repository);
+    success(&f.git(
+        None,
+        Some(Auth::Header("")),
+        &["clone", "-q", "--branch", "feature", &url, "fresh"],
+    ));
+    success(&f.git(Some("fresh"), None, &["fsck", "--strict"]));
+    assert_eq!(
+        fs::read(f.home.join("fresh/docs/guide.md")).expect("read pushed guide"),
+        b"# Guide\n"
+    );
+}
+
+fn test_push_fast_forward_then_force() {
+    let f = Fixture::new("push-force");
+    f.push(MAIN, ZERO, "/fixture.txt", "add", "remote content\n");
+    success(&f.clone(Auth::Header(""), &[]));
+    let forward = commit(&f, "next.txt", Some("next\n"), "Next");
+    success(&push(&f, &["origin", "main"]));
+    assert_eq!(f.tip(MAIN), forward);
+
+    success(&f.local(&["reset", "-q", "--hard", "HEAD~1"]));
+    let diverged = commit(&f, "other.txt", Some("other\n"), "Diverge");
+    let output = push(&f, &["origin", "main"]);
+    assert!(!output.status.success());
+    let traffic = trace(&output);
+    assert!(traffic.contains("[rejected]") && !traffic.contains("post /"));
+    assert_eq!(f.tip(MAIN), forward);
+
+    success(&push(&f, &["--force", "origin", "main"]));
+    assert_eq!(f.tip(MAIN), diverged);
+    let record = rest(&f, "pushes/3?includeRefUpdates=true");
+    assert_eq!(record["refUpdates"][0]["oldObjectId"], forward.as_str());
+    assert_eq!(record["refUpdates"][0]["newObjectId"], diverged.as_str());
+}
+
+fn refused(f: &Fixture, args: &[&str], reason: &str) {
+    let output = push(f, args);
+    assert!(!output.status.success());
+    let traffic = trace(&output);
+    assert!(traffic.contains("[remote rejected]") && traffic.contains(reason));
+}
+
+fn test_push_refuses_what_the_store_cannot_hold() {
+    let f = Fixture::new("push-refused");
+    let base = f.push(MAIN, ZERO, "/fixture.txt", "add", "remote content\n");
+    f.branch("refs/heads/keep", &base);
+    success(&f.clone(Auth::Header(""), &[]));
+    refused(
+        &f,
+        &["origin", "--delete", "keep"],
+        "branch deletion is unsupported",
+    );
+
+    success(&f.local(&["switch", "-q", "-c", "exec"]));
+    fs::write(f.home.join("checkout/run.sh"), "echo run\n").expect("write script");
+    success(&f.local(&["add", "--chmod=+x", "run.sh"]));
+    success(&f.local(&[&AUTHOR[..], &["commit", "-q", "-m", "Executable"]].concat()));
+    refused(&f, &["origin", "exec"], "executable files are unsupported");
+
+    success(&f.local(&["switch", "-q", "-c", "merged", "main"]));
+    commit(&f, "side.txt", Some("side\n"), "Side");
+    success(
+        &f.local(
+            &[
+                &AUTHOR[..],
+                &["merge", "-q", "--no-ff", "-m", "Merge", "exec"],
+            ]
+            .concat(),
+        ),
+    );
+    refused(&f, &["origin", "merged"], "merge commits are unsupported");
+
+    success(&f.local(&[&AUTHOR[..], &["tag", "-a", "v1", "-m", "Version", "main"]].concat()));
+    refused(&f, &["origin", "v1"], "tags are unsupported");
+
+    assert_eq!(rest(&f, "refs")["count"], 2);
+    assert_eq!(f.tip("refs/heads/keep"), base);
+}
+
+fn test_push_streams_a_large_pack_after_the_probe() {
+    use std::fmt::Write as _;
+
+    let f = Fixture::new("push-large");
+    f.push(MAIN, ZERO, "/fixture.txt", "add", "remote content\n");
+    success(&f.clone(Auth::Header(""), &[]));
+    // Text that zlib can't shrink below http.postBuffer, so Git probes and then streams.
+    let mut state = 0x2545_f491_u32;
+    let mut text = String::new();
+    for index in 0..40_000 {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let end = if index % 8 == 7 { '\n' } else { ' ' };
+        write!(text, "{state:08x}{end}").expect("a String accepts text");
+    }
+    let tip = commit(&f, "large.txt", Some(&text), "Large");
     let output = f.git(
         Some("checkout"),
         Some(Auth::Header("")),
-        &["push", "origin", "HEAD:refs/heads/main"],
+        &["-c", "http.postBuffer=65536", "push", "origin", "main"],
     );
+    success(&output);
+    let traffic = trace(&output);
+    assert!(traffic.contains("=> send header: content-length: 4"));
+    assert!(traffic.contains("=> send header: transfer-encoding: chunked"));
+    assert_eq!(f.tip(MAIN), tip);
+    let item = rest(&f, "items?path=/large.txt&includeContent=true");
+    assert_eq!(item["content"], text.as_str());
+}
+
+fn test_atomic_push_after_the_branch_moves() {
+    let f = Fixture::new("push-atomic");
+    let base = f.push(MAIN, ZERO, "/fixture.txt", "add", "remote content\n");
+    success(&f.clone(Auth::Header(""), &[]));
+    let local = commit(&f, "next.txt", Some("next\n"), "Next");
+    success(&f.local(&["branch", "second"]));
+    // Git runs pre-push after it reads the advertised branches and before it sends the pack, so
+    // the hook's REST push moves main between the two requests.
+    let hook = f.home.join("checkout/.git/hooks/pre-push");
+    let driver = std::env::current_exe().expect("find test executable");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\nexec '{}' --move-branch '{}' '{}' '{}' '{base}'\n",
+            driver.display(),
+            f.origin,
+            f.root.display(),
+            f.rest
+        ),
+    )
+    .expect("write pre-push hook");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("make hook runnable");
+    }
+    let output = push(&f, &["--atomic", "origin", "main", "second"]);
     assert!(!output.status.success());
     let traffic = trace(&output);
-    assert!(
-        traffic.contains("info/refs?service=git-receive-pack") && traffic.contains("http/1.1 403")
+    assert!(traffic.contains("post /") && traffic.contains("/git-receive-pack"));
+    assert!(traffic.contains("main -> main (the branch moved; fetch and push again)"));
+    assert!(traffic.contains("second -> second (atomic push failure)"));
+    let moved = f.tip(MAIN);
+    assert_ne!(moved, base);
+    assert_ne!(moved, local);
+    assert_eq!(rest(&f, "refs")["count"], 1);
+}
+
+/// Runs as Git's pre-push hook: moves the branch with a REST push.
+fn move_branch(origin: &str, root: &str, repository: &str, old: &str) {
+    Rest {
+        origin,
+        root: Path::new(root),
+    }
+    .call(
+        "POST",
+        &format!("{repository}/pushes"),
+        &text_push(MAIN, old, "/fixture.txt", "edit", "moved by REST\n"),
     );
-    assert!(traffic.contains("git-receive-pack is unsupported"));
-    assert!(!traffic.contains("=> send header: post /"));
-    assert_eq!(f.tip(MAIN), before);
+}
+
+/// Wraps data in gzip with stored deflate blocks, which a decoder reads like compressed ones.
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+    let mut chunks = data.chunks(0xffff).peekable();
+    if chunks.peek().is_none() {
+        out.extend_from_slice(&[1, 0, 0, 0xff, 0xff]);
+    }
+    while let Some(chunk) = chunks.next() {
+        let length = u16::try_from(chunk.len()).expect("a stored block holds 65535 bytes");
+        out.push(u8::from(chunks.peek().is_none()));
+        out.extend_from_slice(&length.to_le_bytes());
+        out.extend_from_slice(&(!length).to_le_bytes());
+        out.extend_from_slice(chunk);
+    }
+    let mut crc = !0u32;
+    for byte in data {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    out.extend_from_slice(&(!crc).to_le_bytes());
+    let size = u32::try_from(data.len() % (1 << 32)).expect("fits");
+    out.extend_from_slice(&size.to_le_bytes());
+    out
+}
+
+/// Sends a receive-pack request body as Git would, and returns the HTTP status and reply.
+fn receive_pack(f: &Fixture, body: &[u8], encoding: Option<&str>) -> (String, Vec<u8>) {
+    let request = f.home.join("request.bin");
+    let reply = f.home.join("reply.bin");
+    fs::write(&request, body).expect("write request body");
+    let mut curl = Rest {
+        origin: &f.origin,
+        root: &f.root,
+    }
+    .curl();
+    curl.args([
+        "--header",
+        "Content-Type: application/x-git-receive-pack-request",
+        "--write-out",
+        "%{http_code}",
+        "--output",
+    ])
+    .arg(&reply)
+    .arg("--data-binary")
+    .arg(format!("@{}", request.display()));
+    if let Some(encoding) = encoding {
+        curl.args(["--header", &format!("Content-Encoding: {encoding}")]);
+    }
+    let url = format!("{}/git-receive-pack", f.url(&f.project, &f.repository));
+    let output = curl.arg(url).output().expect("send receive-pack request");
+    let status = String::from_utf8_lossy(&output.stdout).into_owned();
+    (status, fs::read(&reply).unwrap_or_default())
+}
+
+fn test_push_request_accepts_gzip_and_refuses_oversized_bodies() {
+    let f = Fixture::new("push-gzip");
+    let base = f.push(MAIN, ZERO, "/fixture.txt", "add", "remote content\n");
+    let line = format!("{ZERO} {base} refs/heads/zipped\0report-status\n");
+    let mut body = format!("{:04x}{line}0000", line.len() + 4).into_bytes();
+    // A pack with no objects, since the branch names a commit the repository has.
+    body.extend_from_slice(b"PACK\0\0\0\x02\0\0\0\0");
+    body.extend_from_slice(&[
+        0x02, 0x9d, 0x08, 0x82, 0x3b, 0xd8, 0xa8, 0xea, 0xb5, 0x10, 0xad, 0x6a, 0xc7, 0x5c, 0x82,
+        0x3c, 0xfd, 0x3e, 0xd3, 0x1e,
+    ]);
+    let (status, reply) = receive_pack(&f, &gzip(&body), Some("gzip"));
+    assert_eq!(status, "200");
+    let reply = String::from_utf8_lossy(&reply);
+    assert!(reply.contains("unpack ok") && reply.contains("ok refs/heads/zipped"));
+    assert_eq!(f.tip("refs/heads/zipped"), base);
+
+    let oversized = vec![b'0'; 17 * 1024 * 1024];
+    assert_eq!(receive_pack(&f, &oversized, None).0, "413");
+    assert_eq!(receive_pack(&f, &gzip(&oversized), Some("gzip")).0, "413");
+    assert_eq!(rest(&f, "refs")["count"], 2);
 }
 
 fn main() {
@@ -621,6 +942,17 @@ fn main() {
             value.to_string_lossy()
         };
         writeln!(io::stdout().lock(), "{answer}").expect("answer the Git askpass prompt");
+        return;
+    }
+    let mut args = std::env::args().skip(1);
+    if let (Some("--move-branch"), Some(origin), Some(root), Some(repository), Some(old)) = (
+        args.next().as_deref(),
+        args.next(),
+        args.next(),
+        args.next(),
+        args.next(),
+    ) {
+        move_branch(&origin, &root, &repository, &old);
         return;
     }
     let mut args = std::env::args().skip(1);
@@ -646,7 +978,20 @@ fn main() {
             "test_clone_rejects_wrong_basic_password" => test_clone_rejects_wrong_basic_password(),
             "test_clone_missing_repository" => test_clone_missing_repository(),
             "test_clone_missing_project" => test_clone_missing_project(),
-            "test_receive_pack_disabled_at_discovery" => test_receive_pack_disabled_at_discovery(),
+            "test_push_new_branch_with_several_commits" => {
+                test_push_new_branch_with_several_commits();
+            }
+            "test_push_fast_forward_then_force" => test_push_fast_forward_then_force(),
+            "test_push_refuses_what_the_store_cannot_hold" => {
+                test_push_refuses_what_the_store_cannot_hold();
+            }
+            "test_push_streams_a_large_pack_after_the_probe" => {
+                test_push_streams_a_large_pack_after_the_probe();
+            }
+            "test_atomic_push_after_the_branch_moves" => test_atomic_push_after_the_branch_moves(),
+            "test_push_request_accepts_gzip_and_refuses_oversized_bodies" => {
+                test_push_request_accepts_gzip_and_refuses_oversized_bodies();
+            }
             _ => panic!("Unknown Git acceptance test: {name}"),
         },
         _ => panic!("Use --test with a named Git acceptance test"),

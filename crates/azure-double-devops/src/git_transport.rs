@@ -1,4 +1,5 @@
-//! Read-only smart HTTP and Git wire v2 over the Git REST repository snapshots.
+//! Smart HTTP over the Git REST repository snapshots: Git wire v2 upload-pack for clone and fetch,
+//! and receive-pack for push.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -14,9 +15,12 @@ use crate::projects::Projects;
 use crate::protocol::{authorize, error, unsupported};
 
 mod pack;
+mod receive;
+mod unpack;
 
 pub(crate) const DISCOVERY: &str = "devops.git.discovery";
 pub(crate) const UPLOAD: &str = "devops.git.uploadPack";
+pub(crate) const RECEIVE: &str = "devops.git.receivePack";
 
 const ADVERTISEMENT: &str = "application/x-git-upload-pack-advertisement";
 const REQUEST: &str = "application/x-git-upload-pack-request";
@@ -24,7 +28,7 @@ const RESULT: &str = "application/x-git-upload-pack-result";
 const MAX_PACKET: usize = 65_520;
 
 /// The smart HTTP routes under a repository's clone URL.
-pub(crate) const ROUTES: [(&str, Method, &str); 2] = [
+pub(crate) const ROUTES: [(&str, Method, &str); 3] = [
     (
         DISCOVERY,
         Method::GET,
@@ -34,6 +38,11 @@ pub(crate) const ROUTES: [(&str, Method, &str); 2] = [
         UPLOAD,
         Method::POST,
         "/{organization}/{projectName}/_git/{repositoryName}/git-upload-pack",
+    ),
+    (
+        RECEIVE,
+        Method::POST,
+        "/{organization}/{projectName}/_git/{repositoryName}/git-receive-pack",
     ),
 ];
 
@@ -54,7 +63,7 @@ pub(crate) fn handle(git: &Git, projects: &Projects, call: &Call<'_>) -> Respons
     }
 
     let organization = call.param("organization").expect("organization");
-    let Some(repository) = projects
+    let Some((key, repository)) = projects
         .id_by_name(
             organization,
             call.param("projectName").expect("project name"),
@@ -73,7 +82,10 @@ pub(crate) fn handle(git: &Git, projects: &Projects, call: &Call<'_>) -> Respons
 
     let query = call.request.uri().query();
     if call.route == DISCOVERY && query == Some("service=git-receive-pack") {
-        return text(StatusCode::FORBIDDEN, "git-receive-pack is unsupported.\n");
+        return receive::advertise(&repository);
+    }
+    if call.route == RECEIVE {
+        return receive::receive(git, &key, &repository, call);
     }
     if !call
         .request
@@ -126,7 +138,7 @@ pub(crate) fn handle(git: &Git, projects: &Projects, call: &Call<'_>) -> Respons
     }
 }
 
-/// Git compresses a version 2 request body larger than 1024 bytes with gzip.
+/// Git compresses a request body larger than 1024 bytes with gzip.
 fn decoded<'a>(encoding: Option<&HeaderValue>, body: &'a [u8]) -> Result<Cow<'a, [u8]>, Response> {
     match encoding.map(HeaderValue::as_bytes) {
         None | Some(b"identity") => Ok(Cow::Borrowed(body)),
@@ -138,13 +150,13 @@ fn decoded<'a>(encoding: Option<&HeaderValue>, body: &'a [u8]) -> Result<Cow<'a,
                 .read_to_end(&mut out)
                 .is_err()
             {
-                return Err(invalid("The Git upload-pack request is not valid gzip."));
+                return Err(invalid("The Git request is not valid gzip."));
             }
             if out.len() > BODY_LIMIT {
                 return Err(error(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     "RequestTooLarge",
-                    "The decompressed Git upload-pack request exceeds the body limit.",
+                    "The decompressed Git request exceeds the body limit.",
                 ));
             }
             Ok(Cow::Owned(out))
@@ -152,7 +164,7 @@ fn decoded<'a>(encoding: Option<&HeaderValue>, body: &'a [u8]) -> Result<Cow<'a,
         Some(_) => Err(error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "UnsupportedContentEncoding",
-            "Git upload-pack requests accept only gzip content encoding.",
+            "Git requests accept only gzip content encoding.",
         )),
     }
 }

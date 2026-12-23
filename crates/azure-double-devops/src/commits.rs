@@ -16,6 +16,12 @@ use crate::git::{Repository, actor};
 use crate::protocol::{error, service_time, unsupported};
 
 pub(crate) const ZERO: &str = "0000000000000000000000000000000000000000";
+/// The most files a commit snapshot holds.
+pub(crate) const MAX_FILES: usize = 1024;
+/// The largest text file a commit snapshot holds, in bytes.
+pub(crate) const MAX_FILE: usize = 1024 * 1024;
+/// The most text a commit snapshot holds across its files, in bytes.
+pub(crate) const MAX_SNAPSHOT: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Commit {
@@ -116,20 +122,34 @@ pub(crate) fn push(
     }
     let id = parent.expect("a push has at least one commit");
     repository.refs.insert(update.name.clone(), id.clone());
+    let updates = vec![
+        json!({ "name": update.name, "oldObjectId": update.old_object_id, "newObjectId": id }),
+    ];
+    Ok(record(repository, &date, &commits, &updates))
+}
+
+/// Records a push that updated branches, numbered after the earlier pushes. The first branch a
+/// repository gets becomes its default branch.
+pub(crate) fn record(
+    repository: &mut Repository,
+    date: &str,
+    commits: &[Value],
+    updates: &[Value],
+) -> Value {
     if repository.metadata.get("defaultBranch").is_none() {
-        repository.metadata["defaultBranch"] = json!(update.name);
+        repository.metadata["defaultBranch"] = updates[0]["name"].clone();
     }
     let push_id = repository.pushes.len() + 1;
+    let url = repository.metadata["url"].as_str().expect("repository URL");
     let result = json!({
         "pushId": push_id, "date": date, "pushedBy": actor(), "commits": commits,
-        "refUpdates": [{ "name": update.name, "oldObjectId": update.old_object_id, "newObjectId": id }],
-        "repository": repository.metadata,
-        "url": format!("{}/pushes/{push_id}", repository.metadata["url"].as_str().expect("repository URL")),
+        "refUpdates": updates, "repository": repository.metadata,
+        "url": format!("{url}/pushes/{push_id}"),
     });
     repository
         .pushes
         .insert(push_id.to_string(), result.clone());
-    Ok(result)
+    result
 }
 
 fn create(
@@ -204,8 +224,8 @@ impl Draft<'_> {
     /// Hashes the canonical tree and commit objects, refusing a snapshot over the local limits.
     pub(crate) fn commit(self) -> Result<Commit, Response> {
         let files = self.files;
-        if files.len() > 1024
-            || files.values().map(|text| text.len()).sum::<usize>() > 16 * 1024 * 1024
+        if files.len() > MAX_FILES
+            || files.values().map(|text| text.len()).sum::<usize>() > MAX_SNAPSHOT
         {
             return Err(unsupported(
                 "A local commit snapshot supports at most 1024 files and 16 MiB of text.",
@@ -330,7 +350,7 @@ fn change_file(
                 "newContent supports rawtext or base64encoded UTF-8 text.",
             ));
         };
-        if text.len() > 1024 * 1024 {
+        if text.len() > MAX_FILE {
             return Err(unsupported("A local Git text file is limited to 1 MiB."));
         }
         files.insert(name.clone(), Arc::from(text));
@@ -409,7 +429,7 @@ pub(crate) fn object_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn path(path: &str) -> bool {
+pub(crate) fn path(path: &str) -> bool {
     path.starts_with('/')
         && path.len() <= 1024
         && !path.chars().any(char::is_control)

@@ -69,7 +69,7 @@ The source is [reports](../../../crates/azure-double-devops/src/agent/reports.rs
 
 ## Git and review
 
-Paths are relative to `/{organization}/{project}/_apis/git`. The [Git task](git.md) describes project addressing and the SDK sequence. For the separate Git transport, see [Clone and fetch over HTTPS](git.md#clone-and-fetch-over-https).
+Paths are relative to `/{organization}/{project}/_apis/git`. The [Git task](git.md) describes project addressing and the SDK sequence. For the separate Git transport, see [Clone and fetch over HTTPS](git.md#clone-and-fetch-over-https) and [Push over HTTPS](git.md#push-over-https), and the [Git transport](#git-transport) rows.
 
 The [Git suite](../../../tests/clients/azure-devops/git.test.js) checks exact project names for repository creation and listing, push creation, branch ref updates, and writing one reviewer vote. It also checks that repository and reviewer reads by name return no result for the other fictional organization's fixture. Successful reads of one repository, one reviewer, and a commit use project IDs. Other rows have ID-only coverage where a project is supplied; their name variants are unverified. These checks do not compare with the live service.
 
@@ -118,6 +118,17 @@ The by-ID route [takes no repository](https://github.com/MicrosoftDocs/vsts-rest
 Writes to inactive PRs return `409`, except an update that reactivates an abandoned PR. A missing PR or reviewer returns `404` from this local subset, which the released client returns as `null`. No source this provider cites gives the service's response for an unknown PR ID. Other write shapes return `501`. Each successful request commits its state with a version check, including concurrent per-reviewer flag changes. Thread IDs increase within the PR. Comment IDs start at 1 in each thread, as in the [Comments - Create](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-thread-comments/create?view=azure-devops-rest-7.1) sample, which returns comment `2` in thread `148`; the same page's `Comment` schema says comment IDs are unique to a pull request, so per-thread numbering is unresolved. Comment content holds 1 to 16384 characters, counted as Unicode scalar values; no source this provider cites publishes a length limit, so 16384 is a local subset limit, and other lengths return `501`. The imported actor is the comment author, and dates come from the shared [service clock](../../management.md#service-time), including a stopped clock. The extension's three HTTP stages are separate writes: a later failure does not roll back an earlier reset or comment.
 
 Microsoft describes [mention notifications](https://learn.microsoft.com/en-us/azure/devops/organizations/notifications/at-mentions?view=azure-devops). A local `@<identity-id>` mention in a new thread or a new comment records one notification per distinct imported actor or reviewer in that comment, atomically with the comment. Unknown or malformed mention identities fail without saving either effect. Each record contains `recipient` (`id` and `displayName`), `threadId`, `commentId`, and `createdDate` from the service clock. The **Azure DevOps** page shows them under **Local notifications**; **Refresh notifications** reads the latest state. The same records appear as `notifications` in `GET /api/devops/context/{organization}/{projectId}/{repositoryId}/{pullRequestId}`. No email leaves the process. Subscriptions, notification preferences, and delivery are outside this local subset.
+
+## Git transport
+
+Paths are relative to `/{organization}/{projectName}/_git/{repositoryName}` on the HTTPS listener. [Clone and fetch over HTTPS](git.md#clone-and-fetch-over-https) and [Push over HTTPS](git.md#push-over-https) describe the client settings.
+
+| Method and path or suffix | Local behavior and source | Status | Evidence |
+|---|---|---|---|
+| `GET /info/refs?service=git-upload-pack` | Advertise Git wire version 2 `ls-refs` and `fetch`; [Git smart HTTP](https://github.com/git/git/blob/v2.98.0/Documentation/gitprotocol-http.adoc) | Tested with stock Git; live-service comparison unresolved | [Acceptance driver](../../../tests/acceptance/azure-devops/git_smart_http.rs) |
+| `POST /git-upload-pack` | Serve `ls-refs` and `fetch` from the REST repository state | Tested with stock Git; live-service comparison unresolved | [Acceptance driver](../../../tests/acceptance/azure-devops/git_smart_http.rs) |
+| `GET /info/refs?service=git-receive-pack` | Advertise branches and receive-pack capabilities in the version 0 form; [Git pack protocol](https://github.com/git/git/blob/v2.98.0/Documentation/gitprotocol-pack.adoc#pushing-data-to-a-server) | Tested with stock Git; live-service comparison unresolved | [Acceptance driver](../../../tests/acceptance/azure-devops/git_smart_http.rs) |
+| `POST /git-receive-pack` | Store pushed linear branch commits in the REST repository state, record a push, and report `ok` or `ng` for each branch | Tested with stock Git; live-service comparison unresolved | [Acceptance driver](../../../tests/acceptance/azure-devops/git_smart_http.rs) |
 
 ## Policy
 

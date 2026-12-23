@@ -16,7 +16,7 @@ use crate::commits::{self, Commit, RefUpdate, ZERO};
 use crate::projects::Projects;
 use crate::protocol::{
     decoded_query, error, input, json_response, organization_url, paging, project_not_found, query,
-    refuse_links, unsupported,
+    refuse_links, service_time, unsupported,
 };
 use crate::scenarios::Scenarios;
 
@@ -28,6 +28,7 @@ pub(crate) struct Git {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct Repository {
     organization: String,
     pub(crate) metadata: Value,
@@ -98,12 +99,13 @@ impl Git {
     pub(crate) fn id_by_name(&self, call: &Call<'_>, name: &str) -> Option<String> {
         let organization = call.param("organization")?;
         let project = call.param("projectId")?;
-        self.by_name(organization, project, name).map(|repository| {
-            repository.metadata["id"]
-                .as_str()
-                .expect("repository ID")
-                .to_owned()
-        })
+        self.by_name(organization, project, name)
+            .map(|(_key, repository)| {
+                repository.metadata["id"]
+                    .as_str()
+                    .expect("repository ID")
+                    .to_owned()
+            })
     }
 
     /// The repository named `name` in the project with ID `project`, compared without ASCII case.
@@ -112,15 +114,19 @@ impl Git {
         organization: &str,
         project: &str,
         name: &str,
-    ) -> Option<Arc<Repository>> {
-        self.store.snapshot().iter().find_map(|(_key, item)| {
+    ) -> Option<(String, Arc<Repository>)> {
+        self.store.snapshot().iter().find_map(|(key, item)| {
             (item.value.organization == organization
                 && item.value.metadata["project"]["id"] == project
                 && item.value.metadata["name"]
                     .as_str()
                     .is_some_and(|stored| stored.eq_ignore_ascii_case(name)))
-            .then(|| Arc::clone(&item.value))
+            .then(|| (key.to_owned(), Arc::clone(&item.value)))
         })
+    }
+
+    pub(crate) fn time(&self) -> Result<(String, i64), Response> {
+        service_time(&self.clock)
     }
 
     /// Serves the repository, ref, push, commit and item routes. The repositories that imported
@@ -277,17 +283,25 @@ impl Git {
         call: &Call<'_>,
         change: impl Fn(&mut Repository) -> Result<T, Response>,
     ) -> Result<T, Response> {
-        let key = repository_key(call);
+        self.modify_at(&repository_key(call), change)
+    }
+
+    /// Applies `change` to the repository stored under `key`, as [`Git::modify`] does.
+    pub(crate) fn modify_at<T>(
+        &self,
+        key: &str,
+        change: impl Fn(&mut Repository) -> Result<T, Response>,
+    ) -> Result<T, Response> {
         loop {
             let current = self
                 .store
-                .get(&key)
+                .get(key)
                 .ok_or_else(|| not_found("RepositoryNotFound"))?;
             let mut next = (*current.value).clone();
             let result = change(&mut next)?;
             if self
                 .store
-                .put(&key, next, Precondition::Matches(current.version))
+                .put(key, next, Precondition::Matches(current.version))
                 .is_ok()
             {
                 return Ok(result);
