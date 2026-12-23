@@ -256,13 +256,13 @@ test("the released client reads the details a fixture seeds for a pull request, 
 
 // Sends one request outside the released client, to read a status code the client turns into null or to
 // choose an API version.
-const send = (devOps, project, suffix, method, body, version = "7.1") => fetch(
-  new URL(`fabrikam/${project}/_apis/git/repositories/${repository}/pullRequests/101${suffix}?api-version=${version}`, devOps),
+const send = (devOps, project, suffix, method, body, version = "7.1", pullRequestId = 101) => fetch(
+  new URL(`fabrikam/${project}/_apis/git/repositories/${repository}/pullRequests/${pullRequestId}${suffix}?api-version=${version}`, devOps),
   { method, headers: { authorization: `Bearer ${marker}`, "content-type": "application/json" }, body: body && JSON.stringify(body) },
 );
 
 test("the released client adds, lists and removes pull request labels", { timeout: 30000 }, async t => {
-  const { devOps, api, project, load, exported } = await setup(t);
+  const { devOps, api, project, exported } = await setup(t);
   const git = await api.getGitApi();
   assert.deepEqual(await git.getPullRequestLabels(repository, 101, name), []);
   assert.deepEqual(await git.createPullRequestLabel({ name: "Needs Review" }, repository, 101, name), { name: "Needs Review", active: true });
@@ -282,13 +282,27 @@ test("the released client adds, lists and removes pull request labels", { timeou
 
   assert.equal((await send(devOps, project, "/labels", "POST", { name: "" })).status, 400);
   assert.equal((await send(devOps, project, "/labels", "POST", { name: "ready", active: false })).status, 501);
-  const abandoned = scenario(evidence, 102);
-  abandoned.pullRequest.status = "abandoned";
-  abandoned.pullRequest.labels = [{ name: "ready" }];
-  assert.equal((await load(abandoned)).status, 200);
-  await assert.rejects(git.createPullRequestLabel({ name: "late" }, repository, 102, name), { statusCode: 409 });
-  await assert.rejects(git.deletePullRequestLabels(repository, 102, "ready", name), { statusCode: 409 });
-  assert.deepEqual(await git.getPullRequestLabels(repository, 102, name), [{ name: "ready", active: true }]);
+});
+
+test("the released client adds and removes labels on completed and abandoned pull requests", { timeout: 30000 }, async t => {
+  const { devOps, api, project, load } = await setup(t);
+  for (const [number, status] of [[102, "completed"], [103, "abandoned"]]) {
+    const document = scenario(evidence, number);
+    Object.assign(document.pullRequest, { status, labels: [{ name: "ready" }] });
+    assert.equal((await load(document)).status, 200);
+  }
+  const git = await api.getGitApi();
+  for (const [number, status] of [[102, PullRequestStatus.Completed], [103, PullRequestStatus.Abandoned]]) {
+    assert.deepEqual(await git.createPullRequestLabel({ name: "late" }, repository, number, name), { name: "late", active: true });
+    assert.deepEqual(await git.getPullRequestLabels(repository, number, name), [{ name: "ready", active: true }, { name: "late", active: true }]);
+    await git.deletePullRequestLabels(repository, number, "READY", name);
+    const pullRequest = await git.getPullRequestById(number, name);
+    assert.deepEqual([pullRequest.status, pullRequest.labels], [status, [{ name: "late", active: true }]]);
+    // Removing an absent label returns 404, which the released client returns as null.
+    assert.equal((await send(devOps, project, "/labels/ready", "DELETE", undefined, "7.1", number)).status, 404);
+    // Other writes to an inactive pull request return 409.
+    await assert.rejects(git.createPullRequestStatus({ state: GitStatusState.Succeeded, context }, repository, number, name), { statusCode: 409 });
+  }
 });
 
 test("the released client posts and removes pull request statuses", { timeout: 30000 }, async t => {
@@ -374,7 +388,7 @@ test("the released client abandons and reactivates a pull request and records it
   const abandoned = await git.updatePullRequest({ status: PullRequestStatus.Abandoned }, repository, 101, name);
   assert.equal(abandoned.status, PullRequestStatus.Abandoned);
   assert.equal(abandoned.closedDate.toISOString(), "2030-01-02T03:04:05.000Z");
-  await assert.rejects(git.createPullRequestLabel({ name: "ready" }, repository, 101, name), { statusCode: 409 });
+  await assert.rejects(git.createPullRequestStatus({ state: GitStatusState.Succeeded, context }, repository, 101, name), { statusCode: 409 });
   const reactivated = await git.updatePullRequest({ status: PullRequestStatus.Active }, repository, 101, name);
   assert.deepEqual([reactivated.status, "closedDate" in reactivated], [PullRequestStatus.Active, false]);
 
@@ -465,4 +479,7 @@ test("the released client completes a pull request whose target branch contains 
   assert.deepEqual((await git.getPullRequests(id, { status: PullRequestStatus.Completed }, project)).map(pr => pr.pullRequestId),
     [toRelease.pullRequestId, pullRequestId]);
   await assert.rejects(git.updatePullRequest({ status: PullRequestStatus.Active }, id, pullRequestId, project), { statusCode: 409 });
+  await git.createPullRequestLabel({ name: "merged" }, id, pullRequestId, project);
+  await git.deletePullRequestLabels(id, pullRequestId, "ready", project);
+  assert.deepEqual(await git.getPullRequestLabels(id, pullRequestId, project), [{ name: "merged", active: true }]);
 });

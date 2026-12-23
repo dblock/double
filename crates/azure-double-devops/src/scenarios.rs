@@ -747,6 +747,7 @@ impl Scenarios {
             }
             if current.value.pull_request["status"] != "active"
                 && !reactivates(&current.value, call)
+                && !LABEL_WRITES.contains(&call.route)
             {
                 return error(
                     StatusCode::CONFLICT,
@@ -1184,6 +1185,10 @@ fn reactivates(scenario: &Scenario, call: &Call<'_>) -> bool {
         && serde_json::from_slice::<Value>(call.request.body())
             .is_ok_and(|input| matches!(pull_requests::new_status(&input), Ok(Some("active"))))
 }
+
+/// The label writes, which a completed or abandoned pull request also accepts: the Pull Request
+/// Labels reference gives no status restriction.
+const LABEL_WRITES: [&str; 2] = ["devops.labels.create", "devops.label.delete"];
 
 /// The thread statuses that thread creation and updates accept.
 const THREAD_STATUSES: [&str; 2] = ["active", "closed"];
