@@ -161,3 +161,15 @@ Paths are relative to `/{organization}/{project}/_apis`. The source is [the pipe
 | `GET /pipelines/{pipelineId}/runs/{runId}` | Return one run, with `state` `completed`, `result` and `finishedDate` once a test completes it; [Runs - Get](https://learn.microsoft.com/en-us/rest/api/azure/devops/pipelines/runs/get?view=azure-devops-rest-7.1) | Client-tested; live-service comparison unresolved | [Pipelines suite](../../../tests/clients/azure-devops/pipelines.test.js), [CLI tests](../../../crates/azure-double/tests/devops_pipelines.rs) |
 | `PUT /build/builds/{buildId}/tags/{tag}` | Add a percent-decoded, nonempty tag to the run with that ID and return the build's tags; a tag of only white space, or one that isn't UTF-8, returns `400`; [Tags - Add Build Tag](https://learn.microsoft.com/en-us/rest/api/azure/devops/build/tags/add-build-tag?view=azure-devops-rest-7.1) | Client-tested; live-service comparison unresolved | [Pipelines suite](../../../tests/clients/azure-devops/pipelines.test.js) |
 | `GET /build/builds/{buildId}/tags` | Return the run's tags; [Tags - Get Build Tags](https://learn.microsoft.com/en-us/rest/api/azure/devops/build/tags/get-build-tags?view=azure-devops-rest-7.1) | Client-tested; live-service comparison unresolved | [Pipelines suite](../../../tests/clients/azure-devops/pipelines.test.js) |
+
+## Local Extension Hosting
+
+These are Azure Double routes, not Azure DevOps REST APIs. They do not use `api-version` or a bearer marker. See [supported local packages](extensions.md#supported-local-packages) for the manifest and host subset and the [extension behavior matrix](evidence.md#extension-behavior-matrix) for the scope of the tests.
+
+| Listener and Route | Local Behavior |
+|---|---|
+| Portal: `POST /api/management/devops/extensions/{organization}` | Validate and install a trusted VSIX in memory. |
+| Portal: `GET /api/management/devops/extensions/{organization}` | List installed package metadata and asset URLs in that organization. |
+| Portal: `PUT /api/management/devops/extensions/{organization}/{publisherId}/{extensionId}/projects/{projectId}/features/{featureId}` | Set `enabled` for a declared feature in an existing local project. |
+| Portal: `GET /api/devops/context/{organization}/{projectId}/{repositoryId}/{pullRequestId}` | Read local PR context, notifications, and extension metadata with the project's feature state. |
+| DevOps: `GET /{organization}/_extensions/{publisher}/{extension}/{version}/{asset-path}` | Serve original addressable asset bytes by version and path, with up to three path segments after the version. |

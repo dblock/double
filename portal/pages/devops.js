@@ -1,11 +1,10 @@
 // The published SDK ships XDM separately but exports only its client entry point.
 import { channelManager } from "../node_modules/azure-devops-extension-sdk/esm/XDM.js";
-import { h, PREFIX, send } from "./api.js";
+import { h, PREFIX, send, uid } from "./api.js";
 
 const root = document.querySelector("#devops-app");
 const parameters = new URLSearchParams(location.search);
 const names = ["organization", "projectId", "repositoryId", "pullRequestId"];
-let channel;
 
 async function local(path, options) {
   const response = await fetch(new URL(`.${path}`, document.baseURI), options);
@@ -49,15 +48,34 @@ function contextForm() {
   h("button", { type: "submit", className: "primary" }, "Open pull request"));
 }
 
-function host(frame, extension, data, status) {
-  const frameOrigin = new URL(extension.uri).origin;
+function extensionFrame(extension, hidden = false) {
+  return h("iframe", {
+    hidden, title: extension.displayName, className: "devops-extension",
+    sandbox: "allow-scripts allow-same-origin", referrerpolicy: "no-referrer",
+    allow: "camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'",
+  });
+}
+
+function host(frame, extension, contribution, data, { loaded, failed, showMessage }) {
+  const frameOrigin = new URL(contribution.uri).origin;
   if (frameOrigin === location.origin) throw new Error("Extension assets must use the separate DevOps listener, not the management portal's origin.");
-  if (channel) channelManager.removeChannel(channel);
-  const registry = (channel = channelManager.addChannel(frame.contentWindow, frameOrigin)).getObjectRegistry();
+  const channel = channelManager.addChannel(frame.contentWindow, frameOrigin);
+  const registry = channel.getObjectRegistry();
+  const hasPullRequest = contribution.kind === "tab" || contribution.kind === "action";
+  const repository = contribution.kind === "settings" ? null : data.pullRequest.repository;
+  const route = hasPullRequest ? "pull-request" : repository ? "repos" : "project-settings";
+  const initialConfig = {
+    ...(repository && { repositoryId: repository.id }),
+    ...(hasPullRequest && { pullRequestId: data.pullRequest.pullRequestId }),
+  };
+  const query = new URLSearchParams(parameters);
+  if (!repository) query.delete("repositoryId");
+  if (!hasPullRequest) query.delete("pullRequestId");
   registry.register("DevOps.HostControl", {
-    initialHandshake() {
+    initialHandshake(options) {
+      if (options?.loaded !== false) loaded();
       return {
-        contributionId: extension.contributionId,
+        contributionId: contribution.id,
         context: {
           extension: {
             id: `${extension.publisherId}.${extension.extensionId}`,
@@ -68,47 +86,98 @@ function host(frame, extension, data, status) {
           user: { ...data.actor, name: data.actor.uniqueName ?? data.actor.displayName },
           host: { id: data.organization, name: data.organization, type: 4, isHosted: true, serviceVersion: "7.1" },
         },
-        initialConfig: { pullRequestId: data.pullRequest.pullRequestId, repositoryId: data.pullRequest.repository.id },
+        initialConfig,
       };
     },
-    getAccessToken() { return { token: "azure-double-local" }; },
-    notifyLoadSucceeded() { message(status, `${extension.displayName} is running locally. No email is sent.`); },
-    notifyLoadFailed(why) { message(status, `The extension could not load: ${String(why)}`, true); },
+    getAccessToken() {
+      return { token: extension.scopes.includes("vso.code_write") ? "azure-double-local" : "azure-double-local-read" };
+    },
+    getAppToken() { throw new Error("Azure Double doesn't issue extension app tokens."); },
+    notifyLoadSucceeded: loaded,
+    notifyLoadFailed(why) { failed(new Error(`The extension could not load: ${String(why)}`)); },
     resize() {},
   });
   registry.register("DevOps.ServiceManager", {
     getService(id) {
       if (id === "ms.vss-features.location-service") return {
         getResourceAreaLocation(resourceArea) {
-          if (resourceArea.toLowerCase() !== "4e080c62-fa21-4fbc-8fef-2a10a2b38049") {
-            throw new Error("Only the local Git resource area is supported.");
+          const area = data.resourceAreas.find(({ id }) => id === String(resourceArea).toLowerCase());
+          if (!area) throw new Error(`Azure Double doesn't serve resource area ${resourceArea}.`);
+          return area.locationUrl;
+        },
+        getServiceLocation(serviceInstanceType, hostType) {
+          if (serviceInstanceType != null || hostType != null) {
+            throw new Error("Only the default service location of the current organization is supported.");
           }
           return data.baseUrl;
         },
       };
       if (id === "ms.vss-features.host-navigation-service") return {
+        getQueryParams() { return Object.fromEntries(query); },
         getPageRoute() {
-          return { routeValues: {
-            project: data.project.id, GitRepositoryName: data.pullRequest.repository.id,
-            pullRequestId: String(data.pullRequest.pullRequestId),
+          return { id: `azure-double.devops.${route}`, routeValues: {
+            project: data.project.id,
+            ...(repository && { GitRepositoryName: repository.id }),
+            ...(hasPullRequest && { pullRequestId: String(initialConfig.pullRequestId) }),
           } };
+        },
+      };
+      if (id === "ms.vss-tfs-web.tfs-page-data-service") return { getProject: () => data.project };
+      if (id === "ms.vss-code-web.vc-repository-service") return { getCurrentGitRepository: () => repository };
+      if (id === "ms.vss-features.host-page-layout-service") return {
+        openMessageDialog(text, options) {
+          if (options && Object.keys(options).some((key) => key !== "title")) {
+            throw new Error("Only a title is supported for local message dialogs.");
+          }
+          showMessage(String(text), String(options?.title ?? extension.displayName));
         },
       };
       throw new Error(`Unsupported local extension host service: ${id}`);
     },
   });
-  frame.src = extension.uri;
+  frame.src = contribution.uri;
+  return channel;
 }
 
-function pullRequest(data, installed, status, contextPath) {
+function pullRequest(data, status, contextPath) {
   const pr = data.pullRequest;
   const content = h("div", { className: "devops-tab-content", id: "devops-tab-panel", role: "tabpanel", "aria-labelledby": "devops-overview" });
   const tabs = h("div", { className: "actions", role: "tablist", "aria-label": "Pull request tabs" });
+  const hubs = h("div", { className: "actions", role: "group", "aria-label": "Local hubs", hidden: true });
+  const actions = h("div", { className: "actions", role: "group", "aria-label": "Pull request actions", hidden: true });
+  const features = h("fieldset", { hidden: true }, h("legend", {}, "Project extension features"));
+  const dialogTitle = h("h2", { id: "devops-message-title" });
+  const dialogText = h("p");
+  const dialog = h("dialog", { "aria-labelledby": dialogTitle.id },
+    dialogTitle, dialogText, h("form", { method: "dialog" }, h("button", {}, "Close")));
+  let active;
+  let viewChannel;
+  let running;
+  let messageTrigger;
+  dialog.addEventListener("close", () => {
+    messageTrigger?.focus();
+    messageTrigger = undefined;
+  });
+
+  function showMessage(text, title, trigger = document.activeElement) {
+    dialogTitle.textContent = title;
+    dialogText.textContent = text;
+    if (!dialog.open) {
+      messageTrigger = trigger;
+      dialog.showModal();
+    }
+  }
+
   function select(button) {
+    if (viewChannel) channelManager.removeChannel(viewChannel);
+    viewChannel = undefined;
+    active = button;
     for (const tab of tabs.children) {
       tab.setAttribute("aria-selected", String(tab === button));
-      tab.tabIndex = tab === button ? 0 : -1;
+      tab.tabIndex = tab === button || (tab === overview && !tabs.contains(button)) ? 0 : -1;
     }
+    for (const hub of hubs.children) hub.setAttribute("aria-pressed", String(hub === button));
+    content.setAttribute("role", tabs.contains(button) ? "tabpanel" : "region");
     content.setAttribute("aria-labelledby", button.id);
   }
   const overview = h("button", {
@@ -118,37 +187,115 @@ function pullRequest(data, installed, status, contextPath) {
       content.replaceChildren(h("p", {}, "Refreshing pull request..."));
       try {
         const current = await local(contextPath);
-        if (overview.getAttribute("aria-selected") === "true") showOverview(current.pullRequest.reviewers);
+        if (active === overview) showOverview(current.pullRequest.reviewers);
       } catch (error) { message(status, error.message, true); }
     },
   }, "Overview");
   function showOverview(reviewers) {
     content.replaceChildren(
-      h("p", {}, `${reviewers.length} reviewers. Open the installed extension's Reviewers tab to request a review.`),
+      h("p", {}, `${reviewers.length} reviewers.`),
       h("ul", {}, reviewers.map((reviewer) => h("li", {}, `${reviewer.displayName} - ${reviewer.vote === 0 ? "No vote" : `Vote ${reviewer.vote}`}`))),
     );
   }
   tabs.append(overview);
+  active = overview;
+  async function runAction(button, extension, contribution) {
+    if (running) return;
+    const frame = extensionFrame(extension, true);
+    const ready = Promise.withResolvers();
+    const deadline = Promise.withResolvers();
+    running = { button, cancel: () => deadline.reject(new Error("The project feature was disabled.")) };
+    button.setAttribute("aria-disabled", "true");
+    const timer = setTimeout(() => deadline.reject(new Error("The local extension action timed out.")), 15000);
+    let channel;
+    content.after(frame);
+    try {
+      channel = host(frame, extension, contribution, data, {
+        loaded: () => ready.resolve(), failed: ready.reject,
+        showMessage: (text, title) => showMessage(text, title, button),
+      });
+      await Promise.race([deadline.promise, (async () => {
+        await ready.promise;
+        const action = await channel.getRemoteObjectProxy(contribution.objectId);
+        await action.execute({ pullRequestId: pr.pullRequestId, repositoryId: pr.repository.id });
+      })()]);
+      message(status, `${contribution.name} finished locally.`);
+    } catch (error) {
+      message(status, error.message ?? String(error), true);
+    } finally {
+      clearTimeout(timer);
+      if (channel) channelManager.removeChannel(channel);
+      frame.remove();
+      running = undefined;
+      button.removeAttribute("aria-disabled");
+    }
+  }
+
   function addExtension(extension) {
-    const button = h("button", {
-      type: "button", role: "tab", id: `devops-tab-${tabs.children.length}`, "aria-selected": "false", tabIndex: -1,
-      "aria-controls": content.id,
-      onclick() {
-        select(button);
-        const frame = h("iframe", {
-          title: extension.displayName, className: "devops-extension",
-          sandbox: "allow-scripts allow-same-origin", referrerpolicy: "no-referrer",
-          allow: "camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'",
-        });
-        content.replaceChildren(frame);
-        try { host(frame, extension, data, status); }
-        catch (error) { message(status, error.message, true); }
-      },
-    }, extension.tabName);
-    tabs.append(button);
+    const enabled = new Map(extension.contributions.filter((item) => item.kind === "feature")
+      .map((item) => [item.id, item.enabled ?? false]));
+    const controls = [];
+    for (const item of extension.contributions) {
+      if (item.kind === "feature") {
+        const checkbox = h("input", { type: "checkbox", checked: enabled.get(item.id), onchange: async () => {
+          checkbox.disabled = true;
+          const [organization, publisher, id, project, feature] = [data.organization, extension.publisherId, extension.extensionId,
+            data.project.id, item.id].map(encodeURIComponent);
+          try {
+            const result = await send("PUT", `${PREFIX}/devops/extensions/${organization}/${publisher}/${id}/projects/${project}/features/${feature}`,
+              { enabled: checkbox.checked });
+            enabled.set(item.id, result.enabled);
+            refresh();
+            message(status, `${item.name} ${result.enabled ? "enabled" : "disabled"} for this project.`);
+          } catch (error) {
+            checkbox.checked = enabled.get(item.id);
+            message(status, error.message, true);
+          } finally {
+            checkbox.disabled = false;
+          }
+        } });
+        features.append(h("div", {}, h("label", {}, checkbox, ` ${item.name}`)));
+        features.hidden = false;
+        continue;
+      }
+      const isTab = item.kind === "tab";
+      const isAction = item.kind === "action";
+      const button = h("button", { type: "button", id: uid("devops-contribution"),
+        ...(isTab ? { role: "tab", tabIndex: -1, "aria-selected": "false" }
+          : !isAction ? { "aria-pressed": "false" } : {}),
+        "aria-controls": isAction ? undefined : content.id,
+        onclick() {
+          if (isAction) return runAction(button, extension, item);
+          select(button);
+          message(status, `Loading ${item.name}...`);
+          const frame = extensionFrame(extension);
+          content.replaceChildren(frame);
+          try {
+            viewChannel = host(frame, extension, item, data, {
+              loaded: () => message(status, `${extension.displayName} is running locally. No email is sent.`),
+              failed: (error) => message(status, error.message, true), showMessage,
+            });
+          } catch (error) {
+            message(status, error.message, true);
+          }
+        },
+      }, item.name);
+      (isTab ? tabs : isAction ? actions : hubs).append(button);
+      controls.push([item, button]);
+    }
+    function refresh() {
+      for (const [item, button] of controls) {
+        button.hidden = Boolean(item.featureId && !enabled.get(item.featureId));
+        if (!button.hidden) continue;
+        if (active === button) overview.click();
+        if (running?.button === button) running.cancel();
+      }
+      for (const group of [hubs, actions]) group.hidden = [...group.children].every((button) => button.hidden);
+    }
+    refresh();
   }
   tabs.addEventListener("keydown", (event) => {
-    const list = [...tabs.children];
+    const list = [...tabs.children].filter((tab) => !tab.hidden);
     const index = list.indexOf(document.activeElement);
     if (index < 0 || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
@@ -157,14 +304,14 @@ function pullRequest(data, installed, status, contextPath) {
     list[next].focus();
     list[next].click();
   });
-  installed.forEach(addExtension);
+  data.extensions.forEach(addExtension);
   showOverview(pr.reviewers);
   return {
     section: h("section", { className: "panel devops-pr", "aria-labelledby": "devops-pr-title" },
       h("p", { className: "hint" }, `${data.organization} / ${data.project.name} / ${pr.repository.name}`),
       h("h2", { id: "devops-pr-title" }, `${pr.title} - #${pr.pullRequestId}`),
       h("p", { className: "hint" }, `${pr.status} - ${pr.sourceRefName.replace("refs/heads/", "")} -> ${pr.targetRefName.replace("refs/heads/", "")}`),
-      tabs, content),
+      features, hubs, actions, tabs, content, dialog),
     addExtension,
   };
 }
@@ -180,7 +327,7 @@ async function open() {
     const parts = names.map((name) => encodeURIComponent(parameters.get(name)));
     const contextPath = `/api/devops/context/${parts.join("/")}`;
     const data = await local(contextPath);
-    const pr = pullRequest(data, data.extensions, status, contextPath);
+    const pr = pullRequest(data, status, contextPath);
     const notifications = h("ul", {});
     function showNotifications(items) {
       notifications.replaceChildren(...items.map((item) => h("li", {},
@@ -225,7 +372,7 @@ async function open() {
     const installation = h("details", { open: data.extensions.length === 0 },
       h("summary", {}, "Local extension packages"), form);
     root.replaceChildren(installation, status, pr.section, notificationSection);
-    message(status, data.extensions.length ? "Installed extensions are ready. Open a pull request tab." : "Choose the Request Review VSIX to add its real Reviewers tab.");
+    message(status, data.extensions.length ? "Installed extensions are ready." : "Install a trusted VSIX to add local extension views.");
   } catch (error) {
     message(status, error.message, true);
     root.append(contextForm());

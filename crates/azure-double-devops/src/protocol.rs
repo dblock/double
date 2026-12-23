@@ -52,6 +52,23 @@ pub(crate) fn organization_url(call: &Call<'_>) -> String {
     )
 }
 
+/// The resource areas this provider serves, each at the organization URL. The released Node
+/// client discovers them through `_apis/resourceAreas`; the portal's extension host resolves them
+/// for the SDK's location service.
+pub(crate) fn resource_areas(call: &Call<'_>) -> Vec<Value> {
+    let url = organization_url(call);
+    [
+        ("79134c72-4a58-4b42-976c-04e7115f32bf", "core"),
+        ("4e080c62-fa21-4fbc-8fef-2a10a2b38049", "git"),
+        ("fb13a388-40dd-4a04-b530-013a739c72ef", "policy"),
+        ("5264459e-e5e0-4bd8-b118-0985e68a4ec5", "pipelines"),
+        ("965220d5-5bb9-42cf-8d67-9b146df2a5a4", "build"),
+    ]
+    .iter()
+    .map(|(id, name)| json!({ "id": id, "name": name, "locationUrl": url }))
+    .collect()
+}
+
 pub(crate) fn origin(call: &Call<'_>, host: Host) -> String {
     let uri: azure_double_provider::http::Uri = call
         .origins
@@ -111,6 +128,17 @@ pub(crate) fn authorize(
         })
     {
         return Ok(());
+    }
+    if authorization == "Bearer azure-double-local-read" {
+        return if matches!(*call.request.method(), Method::GET | Method::OPTIONS) {
+            Ok(())
+        } else {
+            Err(error(
+                StatusCode::FORBIDDEN,
+                "ReadOnlyLocalMarker",
+                "The fictional read-only extension marker does not allow writes.",
+            ))
+        };
     }
     let message = if directory.is_some() {
         "Send the fictional marker 'azure-double-local' as a bearer token or as the Basic password, or a current Microsoft Entra access token for Azure DevOps from this instance's authority as a bearer token, never real credentials."
@@ -482,24 +510,6 @@ pub(crate) fn policy_locations() -> Response {
                 ),
             ],
         }),
-    )
-}
-
-/// The resource areas the released client resolves before it calls an area's routes.
-pub(crate) fn resource_areas(call: &Call<'_>) -> Response {
-    let values: Vec<_> = [
-        ("79134c72-4a58-4b42-976c-04e7115f32bf", "core"),
-        ("4e080c62-fa21-4fbc-8fef-2a10a2b38049", "git"),
-        ("fb13a388-40dd-4a04-b530-013a739c72ef", "policy"),
-        ("5264459e-e5e0-4bd8-b118-0985e68a4ec5", "pipelines"),
-        ("965220d5-5bb9-42cf-8d67-9b146df2a5a4", "build"),
-    ]
-    .into_iter()
-    .map(|(id, name)| json!({ "id": id, "name": name, "locationUrl": organization_url(call) }))
-    .collect();
-    json_response(
-        StatusCode::OK,
-        &json!({ "count": values.len(), "value": values }),
     )
 }
 

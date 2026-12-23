@@ -20,7 +20,7 @@ use crate::policies::Policies;
 use crate::projects::Projects;
 use crate::protocol::{
     date, decoded_query, error, identifier, json_response, organization_url, paging, refuse_links,
-    service_time, unsupported,
+    resource_areas, service_time, unsupported,
 };
 use crate::pull_requests::{self, CompletionOptions, MergeCommit, reviewer_index};
 
@@ -417,6 +417,7 @@ impl Scenarios {
             "pullRequest": current.value.pull_request, "threads": current.value.threads,
             "notifications": current.value.notifications,
             "organization": call.param("organization"), "baseUrl": organization_url(call),
+            "resourceAreas": resource_areas(call),
         }))
     }
 

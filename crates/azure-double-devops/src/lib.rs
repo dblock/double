@@ -11,6 +11,7 @@ use azure_double_provider::http::{Method, StatusCode};
 use azure_double_provider::{
     Call, Host, Manage, ManagementError, Operation, Provider, Reply, Response, Route,
 };
+use serde_json::json;
 
 mod agent;
 mod commits;
@@ -140,25 +141,6 @@ impl DevOps {
     }
 
     fn handle_projects(&self, call: &Call<'_>) -> Response {
-        match call.route {
-            "devops.extension.asset" | "devops.extension.rootAsset" => {
-                return self.extensions.asset(call);
-            }
-            "devops.local.context" => {
-                return match self.scenarios.context(call) {
-                    Some(mut context) => {
-                        context["extensions"] = self.extensions.list(call);
-                        json_response(StatusCode::OK, &context)
-                    }
-                    None => error(
-                        StatusCode::NOT_FOUND,
-                        "LocalScenarioNotFound",
-                        "Create a local PR through the Git API, or import a fixture with 'azure-double devops scenario import'.",
-                    ),
-                };
-            }
-            _ => {}
-        }
         if let Err(response) = protocol::authorize(call, self.directory.as_deref(), &self.clock) {
             return response;
         }
@@ -180,7 +162,11 @@ impl DevOps {
             "devops.policyLocations" => protocol::policy_locations(),
             "devops.pullRequest.byId" => self.scenarios.by_id(call),
             "devops.evaluations.list" => self.scenarios.evaluations(&self.policies, call),
-            "devops.resourceAreas" => protocol::resource_areas(call),
+            "devops.resourceAreas" => {
+                let areas = protocol::resource_areas(call);
+                let count = areas.len();
+                json_response(StatusCode::OK, &json!({ "count": count, "value": areas }))
+            }
             route if route.starts_with("devops.pipelines.") => self.pipelines.handle(call),
             route if route.starts_with("devops.policyConfiguration") => {
                 if self.project_exists(call) {
@@ -332,6 +318,25 @@ const POLICY_ROUTES: [(&str, Method, &str); 6] = [
     ),
 ];
 
+/// The packaged files of extensions installed for local hosting.
+const EXTENSION_ROUTES: [(&str, Method, &str); 3] = [
+    (
+        "devops.extension.asset",
+        Method::GET,
+        "/{organization}/_extensions/{publisher}/{extension}/{version}/{folder}/{asset}",
+    ),
+    (
+        "devops.extension.nestedAsset",
+        Method::GET,
+        "/{organization}/_extensions/{publisher}/{extension}/{version}/{folder}/{subfolder}/{asset}",
+    ),
+    (
+        "devops.extension.rootAsset",
+        Method::GET,
+        "/{organization}/_extensions/{publisher}/{extension}/{version}/{asset}",
+    ),
+];
+
 impl Provider for DevOps {
     fn routes(&self) -> Vec<Route> {
         let mut routes: Vec<_> = [
@@ -409,14 +414,11 @@ impl Provider for DevOps {
                 "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/reviewers"),
             ("devops.reviewer.flag", Method::PATCH,
                 "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/reviewers/{reviewerId}"),
-            ("devops.extension.asset", Method::GET,
-                "/{organization}/_extensions/{publisher}/{extension}/{version}/{folder}/{asset}"),
-            ("devops.extension.rootAsset", Method::GET,
-                "/{organization}/_extensions/{publisher}/{extension}/{version}/{asset}"),
         ]
         .into_iter()
         .chain(PULL_REQUEST_UPDATES.into_iter().chain(git_transport::ROUTES))
         .chain(POLICY_ROUTES)
+        .chain(EXTENSION_ROUTES)
         .map(|(id, method, path)| Route {
             id,
             method,
@@ -449,9 +451,26 @@ impl Provider for DevOps {
                 call,
             );
         }
-        self.agents
-            .handle(call)
-            .unwrap_or_else(|| self.handle_projects(call))
+        if let Some(response) = self.agents.handle(call) {
+            return response;
+        }
+        match call.route {
+            "devops.extension.asset"
+            | "devops.extension.rootAsset"
+            | "devops.extension.nestedAsset" => self.extensions.asset(call),
+            "devops.local.context" => match self.scenarios.context(call) {
+                Some(mut context) => {
+                    context["extensions"] = self.extensions.project_extensions(call);
+                    json_response(StatusCode::OK, &context)
+                }
+                None => error(
+                    StatusCode::NOT_FOUND,
+                    "LocalScenarioNotFound",
+                    "Create a local PR through the Git API, or import a fixture with 'azure-double devops scenario import'.",
+                ),
+            },
+            _ => self.handle_projects(call),
+        }
     }
 
     fn management(&self) -> Vec<Operation> {
@@ -460,6 +479,7 @@ impl Provider for DevOps {
             scenarios::show_operation(),
             extensions::operation(),
             extensions::list_operation(),
+            extensions::feature_operation(),
         ]
         .into_iter()
         .chain(agent::operations())
@@ -471,6 +491,7 @@ impl Provider for DevOps {
         &[
             "devops.scenario.import",
             "devops.extension.install",
+            "devops.extension-feature.set",
             "devops.job.queue",
             "devops.task.install",
             "devops.pipeline.create",
@@ -488,6 +509,7 @@ impl Provider for DevOps {
         match call.operation {
             "devops.extension.install" => self.extensions.install(call),
             "devops.extension.list" => Ok(self.extensions.list_managed(call)),
+            "devops.extension-feature.set" => self.extensions.set_feature(&self.projects, call),
             "devops.scenario.show" => self.scenarios.show(call),
             "devops.scenario.import" => self.scenarios.import(&self.projects, &self.git, call),
             _ => Err(ManagementError::new(
