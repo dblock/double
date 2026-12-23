@@ -20,6 +20,7 @@ mod client;
 mod cloud_settings;
 mod devops_agents;
 mod devops_jobs;
+mod devops_pipelines;
 mod devops_reports;
 mod directory;
 mod entra;

@@ -129,7 +129,7 @@ impl Agents {
         let hub = call.param("hubName").unwrap_or_default().to_owned();
         let log = call.param("logId").and_then(|id| id.parse::<u64>().ok());
         let url = organization_url(call);
-        let answer = self.try_update(|db| {
+        let answer = self.store.try_update(|db| {
             let id = matches!(report, Report::Log(_)).then(|| db.id());
             let job = db
                 .organization(organization)

@@ -43,6 +43,7 @@ fn released_node_client_scenarios() {
             "reads.test.js",
             "evidence.test.js",
             "extension.test.js",
+            "pipelines.test.js",
         ])
         .current_dir(scenarios)
         .env("AZURE_DOUBLE_BIN", env!("CARGO_BIN_EXE_azure-double"))

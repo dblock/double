@@ -389,8 +389,14 @@ pub(crate) fn git_locations() -> Response {
             1,
         ),
     ];
-    let values: Vec<_> = resources.into_iter().map(|(id, name, template, version)| json!({
-        "id": id, "area": "git", "resourceName": name, "routeTemplate": template,
+    area_locations("git", &resources)
+}
+
+/// One area's locations, each released at 7.1, so the client negotiates the version Learn gives.
+/// Each entry is the location ID, resource name, route template and resource version.
+pub(crate) fn area_locations(area: &str, resources: &[(&str, &str, &str, u32)]) -> Response {
+    let values: Vec<_> = resources.iter().map(|(id, name, template, version)| json!({
+        "id": id, "area": area, "resourceName": name, "routeTemplate": template,
         "resourceVersion": version, "minVersion": "7.1", "maxVersion": "7.1", "releasedVersion": "7.1",
     })).collect();
     json_response(
@@ -413,6 +419,23 @@ pub(crate) fn policy_locations() -> Response {
                 "resourceVersion": 1, "minVersion": "7.1", "maxVersion": "7.1", "releasedVersion": "0.0",
             }],
         }),
+    )
+}
+
+/// The resource areas the released client resolves before it calls an area's routes.
+pub(crate) fn resource_areas(call: &Call<'_>) -> Response {
+    let values: Vec<_> = [
+        ("79134c72-4a58-4b42-976c-04e7115f32bf", "core"),
+        ("4e080c62-fa21-4fbc-8fef-2a10a2b38049", "git"),
+        ("fb13a388-40dd-4a04-b530-013a739c72ef", "policy"),
+        ("5264459e-e5e0-4bd8-b118-0985e68a4ec5", "pipelines"),
+    ]
+    .into_iter()
+    .map(|(id, name)| json!({ "id": id, "name": name, "locationUrl": organization_url(call) }))
+    .collect();
+    json_response(
+        StatusCode::OK,
+        &json!({ "count": values.len(), "value": values }),
     )
 }
 

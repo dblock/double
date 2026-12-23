@@ -20,6 +20,7 @@ command takes each field as an option, prints text by default, and prints the AP
 | `azure-double devops job queue` | `POST /api/management/devops/jobs/{organization}` | yes |
 | `azure-double devops job show` | `GET /api/management/devops/jobs/{organization}/{requestId}` | no |
 | `azure-double devops task install` | `POST /api/management/devops/tasks/{organization}` | yes |
+| `azure-double devops pipeline create` | `POST /api/management/devops/pipelines/{organization}/{projectId}` | yes |
 | `azure-double tenant import` | `POST /api/management/tenants` | yes |
 | `azure-double tenant list` | `GET /api/management/tenants` | no |
 | `azure-double tenant show` | `GET /api/management/tenants/{tenant}` | no |
@@ -221,6 +222,28 @@ Returns one JSON object with these fields, and its `etag` if it has a version:
 | `id` | string | The task id from task.json. |
 | `name` | string | The task name. |
 | `version` | string | The task version. |
+
+## `azure-double devops pipeline create`
+
+Register a pipeline, with no YAML, whose runs a client queues through the Pipelines REST API.
+
+- Request: `POST /api/management/devops/pipelines/{organization}/{projectId}`
+- Changes state: yes
+- Version check: none. A request that sends `If-Match` gets `400 InvalidInput`.
+
+| Option | Field | Sent in | Type | Required | Description |
+| --- | --- | --- | --- | --- | --- |
+| `--organization <text>` | `organization` | path | string | yes | The local Azure DevOps organization. |
+| `--project-id <text>` | `projectId` | path | string | yes | The ID of a project created through the Projects REST API. |
+| `--name <text>` | `name` | body | string | yes | The pipeline's name, unique in its project. |
+
+Returns one JSON object with these fields, and its `etag` if it has a version:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `id` | integer | The pipeline ID. |
+| `name` | string | The pipeline's name. |
+| `projectId` | string | The project the pipeline is in. |
 
 ## `azure-double tenant import`
 

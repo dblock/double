@@ -17,12 +17,11 @@ use azure_double_provider::http::{HeaderValue, Method, StatusCode};
 use azure_double_provider::{
     Call, Host, Manage, ManagementError, Operation, Reply, Response, Route,
 };
-use azure_double_state::{Precondition, Store};
 use serde_json::{Map, Value, json};
 
 use crate::protocol::{basic_marker, error, service_time};
+use crate::shared::Shared;
 
-const KEY: &str = "agents";
 const POOL_ID: u64 = 1;
 const TOKEN_LIFETIME: i64 = 3600;
 /// The one personal access token the agent routes accept, so a real one is never taken.
@@ -115,7 +114,7 @@ pub(crate) fn routes() -> Vec<Route> {
 
 #[derive(Debug)]
 pub(crate) struct Agents {
-    store: Store<Database>,
+    store: Shared<Database>,
     clock: ServiceClock,
 }
 
@@ -243,45 +242,23 @@ enum Caller {
 
 impl Agents {
     pub(crate) fn new(randomness: Randomness, clock: ServiceClock) -> Self {
-        let store = Store::new();
-        let _ = store.put(
-            KEY,
-            Database {
-                randomness,
-                next: 0,
-                organizations: BTreeMap::new(),
-            },
-            Precondition::Absent,
-        );
+        let store = Shared::new(Database {
+            randomness,
+            next: 0,
+            organizations: BTreeMap::new(),
+        });
         Self { store, clock }
     }
 
     fn update<T>(&self, change: impl Fn(&mut Database) -> T) -> T {
-        match self.try_update(|db| Ok::<T, Infallible>(change(db))) {
+        match self.store.try_update(|db| Ok::<T, Infallible>(change(db))) {
             Ok(out) => out,
             Err(never) => match never {},
         }
     }
 
-    /// Applies `change` to the database, and stores nothing when it refuses.
-    fn try_update<T, E>(&self, change: impl Fn(&mut Database) -> Result<T, E>) -> Result<T, E> {
-        loop {
-            let current = self.store.get(KEY).expect("the database is initialized");
-            let mut next = (*current.value).clone();
-            let out = change(&mut next)?;
-            if self
-                .store
-                .put(KEY, next, Precondition::Matches(current.version))
-                .is_ok()
-            {
-                return Ok(out);
-            }
-        }
-    }
-
     fn read<T>(&self, organization: &str, view: impl FnOnce(&Organization) -> T) -> Option<T> {
-        let current = self.store.get(KEY).expect("the database is initialized");
-        current.value.organizations.get(organization).map(view)
+        self.store.read().organizations.get(organization).map(view)
     }
 
     /// Answers a call to one of [`routes`], or `None` when the route isn't one of them.

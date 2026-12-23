@@ -8,7 +8,6 @@ use azure_double_provider::http::{Method, StatusCode};
 use azure_double_provider::{
     Call, Host, Manage, ManagementError, Operation, Provider, Reply, Response, Route,
 };
-use serde_json::json;
 
 mod agent;
 mod commits;
@@ -16,14 +15,16 @@ mod declaration;
 mod evidence;
 mod extensions;
 mod git;
+mod pipelines;
 mod projects;
 mod protocol;
 mod pull_requests;
 mod scenarios;
+mod shared;
 
 pub use declaration::declaration;
 use projects::Projects;
-use protocol::{error, json_response, organization_url, project_not_found};
+use protocol::{error, json_response, project_not_found};
 
 /// The Azure DevOps project provider. All state belongs to this provider instance.
 #[derive(Debug)]
@@ -33,6 +34,7 @@ pub struct DevOps {
     scenarios: scenarios::Scenarios,
     extensions: extensions::Extensions,
     git: git::Git,
+    pipelines: pipelines::Pipelines,
 }
 
 impl DevOps {
@@ -49,6 +51,7 @@ impl DevOps {
             agents: agent::Agents::new(randomness.clone(), clock.clone()),
             git: git::Git::new(&randomness, clock.clone()),
             projects: Projects::new(randomness),
+            pipelines: pipelines::Pipelines::new(),
             scenarios: scenarios::Scenarios::new(clock),
             extensions: extensions::Extensions::new(),
         }
@@ -153,25 +156,8 @@ impl DevOps {
             "devops.policyLocations" => protocol::policy_locations(),
             "devops.pullRequest.byId" => self.scenarios.by_id(call),
             "devops.evaluations.list" => self.scenarios.evaluations(call),
-            "devops.resourceAreas" => json_response(
-                StatusCode::OK,
-                &json!({
-                    "count": 3,
-                    "value": [{
-                        "id": "79134c72-4a58-4b42-976c-04e7115f32bf",
-                        "name": "core",
-                        "locationUrl": organization_url(call),
-                    }, {
-                        "id": "4e080c62-fa21-4fbc-8fef-2a10a2b38049",
-                        "name": "git",
-                        "locationUrl": organization_url(call),
-                    }, {
-                        "id": "fb13a388-40dd-4a04-b530-013a739c72ef",
-                        "name": "policy",
-                        "locationUrl": organization_url(call),
-                    }],
-                }),
-            ),
+            "devops.resourceAreas" => protocol::resource_areas(call),
+            route if route.starts_with("devops.pipelines.") => self.pipelines.handle(call),
             "devops.projects.create" => self.projects.create(call),
             "devops.projects.list" => self.projects.list(call),
             "devops.projects.get" => self.projects.get(call),
@@ -365,7 +351,7 @@ impl Provider for DevOps {
             path: "/api/devops/context/{organization}/{projectId}/{repositoryId}/{pullRequestId}",
             operation: None,
         }]);
-        routes.extend(agent::routes());
+        routes.extend(agent::routes().into_iter().chain(pipelines::routes()));
         routes
     }
 
@@ -384,6 +370,7 @@ impl Provider for DevOps {
         ]
         .into_iter()
         .chain(agent::operations())
+        .chain(pipelines::operations())
         .collect()
     }
 
@@ -393,11 +380,15 @@ impl Provider for DevOps {
             "devops.extension.install",
             "devops.job.queue",
             "devops.task.install",
+            "devops.pipeline.create",
         ]
     }
 
     fn manage(&self, call: &Manage<'_>) -> Result<Reply, ManagementError> {
         if let Some(reply) = self.agents.manage(call) {
+            return reply;
+        }
+        if let Some(reply) = self.pipelines.manage(&self.projects, call) {
             return reply;
         }
         match call.operation {

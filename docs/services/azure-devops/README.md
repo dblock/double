@@ -6,5 +6,6 @@ The opt-in [Azure DevOps](https://learn.microsoft.com/en-us/azure/devops/user-gu
 - [Create a repository and pull request](git.md) with the Git REST client.
 - [Import or export a pull request fixture](fixtures.md) to set up a review without creating Git history, or to [seed pull request evidence](fixtures.md#seed-pull-request-evidence) such as iterations, statuses, and policy evaluations.
 - [Install and run Request Review](extensions.md) in the portal.
+- [Register pipelines](pipelines.md) and read them with the Pipelines REST client.
 - [Run a self-hosted agent](agents.md) and take a queued job with the released Azure Pipelines agent.
 - [Verify client and browser workflows](evidence.md) and see what those checks establish.
