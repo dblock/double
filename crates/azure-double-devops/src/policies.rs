@@ -58,8 +58,9 @@ const STATUS_SETTINGS: &[&str] = &[
     "statusGenre",
     "defaultDisplayName",
     "policyApplicability",
+    "invalidateOnSourceUpdate",
 ];
-const STATUS_UNSET: &[&str] = &["authorId", "filenamePatterns", "invalidateOnSourceUpdate"];
+const STATUS_UNSET: &[&str] = &["authorId", "filenamePatterns"];
 
 #[derive(Debug)]
 pub(crate) struct Policies {
@@ -121,15 +122,17 @@ impl Policies {
         .collect()
     }
 
-    /// The evaluations of a pull request created through the API in the call's project, which
-    /// holds `statuses`: one per [applicable](Self::applicable) configuration. Each evaluation
-    /// follows the pull request's current reviewers and statuses, so a vote or a status changes
-    /// it at once.
+    /// The evaluations of a pull request created through the API in the call's project: one per
+    /// [applicable](Self::applicable) configuration. `statuses` holds all the pull request's
+    /// statuses, and `current` tells those of its latest iteration. Each evaluation follows the
+    /// pull request's current reviewers and statuses, so a vote, a status or a new iteration
+    /// changes it at once.
     pub(crate) fn evaluate(
         &self,
         call: &Call<'_>,
         pull_request: &Value,
         statuses: &[Value],
+        current: &dyn Fn(&Value) -> bool,
     ) -> Vec<Value> {
         let organization = call.param("organization").expect("organization");
         let project = call.param("projectId").expect("project");
@@ -144,7 +147,7 @@ impl Policies {
                 let status = if configuration["type"]["id"] == MINIMUM_REVIEWERS {
                     reviewers_status(settings, pull_request)
                 } else {
-                    status_status(settings, statuses)
+                    status_status(settings, statuses, current)
                 };
                 let id = evaluation_id(&format!(
                     "{organization}/{project}/{repository}/{number}/{}",
@@ -335,18 +338,29 @@ fn reviewers_status(settings: &Value, pull_request: &Value) -> &'static str {
 /// How a Status configuration evaluates from the latest status whose context name and genre match
 /// its `statusName` and `statusGenre`: approved when it succeeded, not applicable when it says so
 /// or, for a conditional policy, when none is posted, rejected when it failed or reported an
-/// error, and queued otherwise.
-fn status_status(settings: &Value, statuses: &[Value]) -> &'static str {
+/// error, and queued otherwise. With `invalidateOnSourceUpdate`, only the latest iteration's
+/// statuses count, so a new iteration queues the policy until a status is posted for it.
+fn status_status(
+    settings: &Value,
+    statuses: &[Value],
+    current: &dyn Fn(&Value) -> bool,
+) -> &'static str {
     let genre = settings["statusGenre"].as_str().unwrap_or_default();
-    let latest = statuses.iter().rev().find(|status| {
+    let mut matching = statuses.iter().rev().filter(|status| {
         status["context"]["name"] == settings["statusName"]
             && status["context"]["genre"].as_str().unwrap_or_default() == genre
     });
+    let posted = matching.clone().next().is_some();
+    let latest = if settings["invalidateOnSourceUpdate"] == true {
+        matching.find(|status| current(status))
+    } else {
+        matching.next()
+    };
     match latest.and_then(|status| status["state"].as_str()) {
         Some("succeeded") => "approved",
         Some("notApplicable") => "notApplicable",
         Some("failed" | "error") => "rejected",
-        None if settings["policyApplicability"] == 1 => "notApplicable",
+        None if settings["policyApplicability"] == 1 && !posted => "notApplicable",
         _ => "queued",
     }
 }
@@ -513,9 +527,12 @@ fn status_settings(settings: &Map<String, Value>) -> Result<(), Response> {
         .is_none_or(str::is_empty)
         || !text("statusGenre")
         || !text("defaultDisplayName")
+        || settings
+            .get("invalidateOnSourceUpdate")
+            .is_some_and(|value| !value.is_boolean())
     {
         return Err(invalid(
-            "The status policy needs a nonempty statusName, and statusGenre and defaultDisplayName are text.",
+            "The status policy needs a nonempty statusName, statusGenre and defaultDisplayName are text, and invalidateOnSourceUpdate is a boolean.",
         ));
     }
     match settings.get("policyApplicability") {

@@ -82,13 +82,13 @@ test("policy configurations outside the served subset are refused", { timeout: 3
     [{ ...reviewers(), settings: { ...reviewers().settings, scope: [{ repositoryId: null }] } }, 501],
     [{ ...reviewers(), settings: { ...reviewers().settings, resetOnSourcePush: true } }, 501],
     [{ ...reviewers(), settings: { ...reviewers().settings, requireVoteOnLastIteration: true } }, 501],
-    [{ ...check, settings: { ...check.settings, invalidateOnSourceUpdate: true } }, 501],
     [{ ...check, settings: { ...check.settings, filenamePatterns: ["/src/*"] } }, 501],
     [{ ...reviewers(), isEnterpriseManaged: true }, 501],
     [{ ...reviewers(), settings: { ...reviewers().settings, minimumApproverCount: 0 } }, 400],
     [{ ...reviewers(), settings: { ...reviewers().settings, scope: [] } }, 400],
     [{ ...reviewers(), settings: { ...reviewers().settings, scope: [{ ...scope[0], refName: "main" }] } }, 400],
     [{ ...check, settings: { ...check.settings, statusName: "" } }, 400],
+    [{ ...check, settings: { ...check.settings, invalidateOnSourceUpdate: "yes" } }, 400],
     [{ ...reviewers(), isBlocking: "yes" }, 400],
     [{ ...reviewers(), type: {} }, 400],
   ]) await assert.rejects(policy.createPolicyConfiguration(body, project), { statusCode }, JSON.stringify(body));
@@ -284,4 +284,43 @@ test("auto-complete that rebases the source branch records its new iteration", {
   const iterations = await git.getPullRequestIterations(id, pullRequestId, project);
   assert.deepEqual([completed.status, iterations.length, iterations.at(-1).sourceRefCommit.commitId],
     [PullRequestStatus.Completed, 2, topic.objectId]);
+});
+
+test("a status policy that resets on source updates counts only the statuses of the latest iteration", { timeout: 30000 }, async t => {
+  const { git, policy, project, id, pullRequestId, evaluations, post } = await createdPullRequest(t);
+  const { Queued, Approved, NotApplicable } = PolicyEvaluationStatus;
+  const reset = settings => ({ ...check, isBlocking: true, settings: { ...check.settings, ...settings, invalidateOnSourceUpdate: true } });
+  const build = await policy.createPolicyConfiguration(reset({}), project);
+  const docs = await policy.createPolicyConfiguration(reset({ statusName: "docs", policyApplicability: 1 }), project);
+  const lint = await policy.createPolicyConfiguration({ ...check, settings: { ...check.settings, statusName: "lint" } }, project);
+  assert.equal(build.settings.invalidateOnSourceUpdate, true);
+  const states = async () => (await evaluations(true)).map(({ configuration, status }) => [configuration.id, status]);
+  const bound = (iterationId, name = "build") => git.createPullRequestStatus(
+    { state: GitStatusState.Succeeded, context: { name, genre: "ci" }, iterationId }, id, pullRequestId, project);
+  const update = async n => {
+    const [topic] = await git.getRefs(id, project, "heads/topic");
+    await git.createPush(push("refs/heads/topic", topic.objectId, `Update ${n}`, `/update-${n}.md`, "Update\n"), id, project);
+  };
+  assert.deepEqual(await states(), [[build.id, Queued], [docs.id, NotApplicable], [lint.id, Queued]]);
+
+  await bound(1);
+  await post(GitStatusState.Succeeded, "docs");
+  await post(GitStatusState.Succeeded, "lint");
+  assert.deepEqual(await states(), [[build.id, Approved], [docs.id, Approved], [lint.id, Approved]]);
+
+  // A push records iteration 2: the statuses bound to iteration 1 or posted before it no longer count.
+  await update(2);
+  assert.equal((await git.getPullRequestIterations(id, pullRequestId, project)).length, 2);
+  assert.deepEqual(await states(), [[build.id, Queued], [docs.id, Queued], [lint.id, Approved]]);
+  await bound(1);
+  assert.deepEqual(await states(), [[build.id, Queued], [docs.id, Queued], [lint.id, Approved]]);
+  await bound(2);
+  await post(GitStatusState.Succeeded, "docs");
+  assert.deepEqual(await states(), [[build.id, Approved], [docs.id, Approved], [lint.id, Approved]]);
+
+  await update(3);
+  assert.deepEqual(await states(), [[build.id, Queued], [docs.id, Queued], [lint.id, Approved]]);
+  await bound(3, "docs");
+  await post(GitStatusState.Succeeded);
+  assert.deepEqual(await states(), [[build.id, Approved], [docs.id, Approved], [lint.id, Approved]]);
 });

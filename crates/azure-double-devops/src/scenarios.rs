@@ -124,6 +124,9 @@ struct Scenario {
     /// The iterations of a pull request created through the API, one for its creation and one for
     /// each later source head. An imported fixture's iterations are in its evidence.
     iterations: Vec<Value>,
+    /// The IDs of the statuses posted without an `iterationId` since the latest iteration, which
+    /// a Status policy that resets on source updates still counts.
+    unbound_statuses: Vec<u64>,
     /// Whether a fixture created the pull request, rather than the API.
     imported: bool,
     threads: Vec<Value>,
@@ -272,6 +275,7 @@ impl Scenarios {
             pull_request,
             evidence: Some(evidence),
             iterations: Vec::new(),
+            unbound_statuses: Vec::new(),
             imported: true,
             threads: Vec::new(),
             notifications: Vec::new(),
@@ -449,6 +453,7 @@ impl Scenarios {
                 pull_request: pull_request.clone(),
                 evidence: None,
                 iterations: vec![first.clone()],
+                unbound_statuses: Vec::new(),
                 imported: false,
                 threads: Vec::new(),
                 notifications: Vec::new(),
@@ -1010,6 +1015,10 @@ impl Scenarios {
         let evidence = scenario.evidence.get_or_insert_with(Evidence::default);
         if call.route == "devops.statuses.update" {
             evidence.remove_statuses(&input)?;
+            let remaining = &evidence.statuses;
+            scenario
+                .unbound_statuses
+                .retain(|id| remaining.iter().any(|status| status["id"] == *id));
             return Ok(Value::Null);
         }
         let (now, _seconds) = service_time(&self.clock)?;
@@ -1019,7 +1028,13 @@ impl Scenarios {
             display_name: actor["displayName"].as_str().unwrap_or_default().to_owned(),
             unique_name: actor["uniqueName"].as_str().map(str::to_owned),
         };
-        evidence.add_status(input, created_by, &iterations, &now)
+        let status = evidence.add_status(input, created_by, &iterations, &now)?;
+        if status["iterationId"].is_null() {
+            scenario
+                .unbound_statuses
+                .push(status["id"].as_u64().expect("a posted status has an ID"));
+        }
+        Ok(status)
     }
 
     /// Creates or updates a thread, or adds or edits one of its comments.
@@ -1114,9 +1129,10 @@ fn next_iteration(scenario: &Scenario, repository: &GitRepository, date: &str) -
     pull_requests::iteration(repository, &scenario.pull_request, id, date)
 }
 
-/// Appends `iteration` and makes the pull request's last merge commits its source and target
-/// commits.
+/// Appends `iteration`, makes the pull request's last merge commits its source and target
+/// commits, and leaves no status unbound since the latest iteration.
 fn record_iteration(scenario: &mut Scenario, iteration: Value) {
+    scenario.unbound_statuses.clear();
     let pull_request = &mut scenario.pull_request;
     pull_request["lastMergeSourceCommit"] = iteration["sourceRefCommit"].clone();
     if let Some(target) = iteration.get("targetRefCommit") {
@@ -1238,13 +1254,25 @@ fn new_comment(id: usize, content: &Value, author: &Value, now: &str) -> Value {
 }
 
 /// The policy evaluations that the project's configurations give a pull request created through
-/// the API, from its current reviewers and statuses.
+/// the API, from its current reviewers and statuses. The statuses of the latest iteration are
+/// those posted to it, or posted without an `iterationId` since it was recorded.
 fn evaluate(policies: &Policies, scenario: &Scenario, call: &Call<'_>) -> Vec<Value> {
     let statuses = scenario
         .evidence
         .as_ref()
         .map_or(&[][..], |evidence| &evidence.statuses);
-    policies.evaluate(call, &scenario.pull_request, statuses)
+    let latest = scenario.iterations.last().map(|iteration| &iteration["id"]);
+    let current = |status: &Value| {
+        status["iterationId"].as_u64().map_or_else(
+            || {
+                status["id"]
+                    .as_u64()
+                    .is_some_and(|id| scenario.unbound_statuses.contains(&id))
+            },
+            |iteration| latest.is_some_and(|latest| *latest == iteration),
+        )
+    };
+    policies.evaluate(call, &scenario.pull_request, statuses, &current)
 }
 
 /// Whether every blocking evaluation, or with `optional` every evaluation, of a pull request
@@ -1612,6 +1640,7 @@ mod tests {
                 "repository": {"id": "repository", "name": "review-demo"}}),
             evidence: None,
             iterations: Vec::new(),
+            unbound_statuses: Vec::new(),
             imported: true,
             threads: Vec::new(),
             notifications: Vec::new(),
