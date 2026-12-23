@@ -22,6 +22,7 @@ mod devops_agents;
 mod devops_jobs;
 mod devops_pipelines;
 mod devops_reports;
+mod devops_scenarios;
 mod directory;
 mod entra;
 mod entra_alias;

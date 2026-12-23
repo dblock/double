@@ -158,6 +158,7 @@ services:
       - crates/azure-double/tests/devops_jobs.rs
       - crates/azure-double/tests/devops_pipelines.rs
       - crates/azure-double/tests/devops_reports.rs
+      - crates/azure-double/tests/devops_scenarios.rs
       - docs/services/azure-devops/**
       - tests/acceptance/azure-devops/**
   # Blob Storage is the first part of Azure Storage that Azure Double covers. Queue Storage,

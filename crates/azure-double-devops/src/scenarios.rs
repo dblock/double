@@ -46,6 +46,9 @@ const PULL_REQUEST: Field = Field {
     summary: "The imported pull request's number.",
 };
 
+/// The code of the error for a changed fixture imported at the IDs of an existing one.
+const EXISTS: &str = "FixtureAlreadyExists";
+
 pub(crate) fn operation() -> Operation {
     Operation {
         id: "devops.scenario.import",
@@ -260,13 +263,8 @@ impl Scenarios {
             threads: Vec::new(),
             notifications: Vec::new(),
         };
-        let unchanged = self.store.get(&key).filter(|item| {
-            item.value.actor == scenario.actor
-                && item.value.pull_request == scenario.pull_request
-                && item.value.evidence == scenario.evidence
-        });
-        let version = match unchanged {
-            Some(item) => item.version,
+        let version = match self.unchanged(&key, &scenario) {
+            Some(version) => version,
             None => self.add(git, &key, scenario)?,
         };
         Ok(Reply::Item(Record {
@@ -276,10 +274,25 @@ impl Scenarios {
         }))
     }
 
+    /// The version of the fixture at `key` when it holds the same actor, pull request, and
+    /// evidence as `scenario`, so importing `scenario` again changes nothing.
+    fn unchanged(&self, key: &str, scenario: &Scenario) -> Option<Version> {
+        self.store
+            .get(key)
+            .filter(|item| {
+                item.value.actor == scenario.actor
+                    && item.value.pull_request == scenario.pull_request
+                    && item.value.evidence == scenario.evidence
+            })
+            .map(|item| item.version)
+    }
+
     /// Stores a new fixture, unless another repository of its organization holds its pull request
     /// ID, or its repository's name or ID names another repository of its project, compared
-    /// without ASCII case, as Azure DevOps keeps one repository per name.
+    /// without ASCII case, as Azure DevOps keeps one repository per name. When an identical
+    /// fixture is stored at `key` first, as by a concurrent import, it returns that one's version.
     fn add(&self, git: &Git, key: &str, scenario: Scenario) -> Result<Version, ManagementError> {
+        let imported = scenario.clone();
         let organization = scenario.organization.clone();
         let id = scenario.pull_request["pullRequestId"].clone();
         let repository = scenario.pull_request["repository"].clone();
@@ -321,16 +334,18 @@ impl Scenarios {
                     Ok(())
                 }
             })
-            .map_err(|refused| match refused {
-                PutRefused::Check(Refusal::PullRequestId) => ManagementError::invalid_input(format!(
+            .or_else(|refused| match refused {
+                PutRefused::Check(Refusal::PullRequestId) => Err(ManagementError::invalid_input(format!(
                     "Another repository of this organization holds pull request ID {id}. Use an ID that no other repository holds."
+                ))),
+                PutRefused::Check(Refusal::Repository) => Err(renamed_error()),
+                PutRefused::Precondition(_failed) => self.unchanged(key, &imported).ok_or_else(|| ManagementError::new(
+                    StatusCode::CONFLICT,
+                    EXISTS,
+                    format!(
+                        "Repository {repository_id} already holds a different local PR fixture with pull request ID {id}, so the import changed nothing. Scenario import only creates fixtures: import the changed fixture with a new repository or pull request ID."
+                    ),
                 )),
-                PutRefused::Check(Refusal::Repository) => renamed_error(),
-                PutRefused::Precondition(_failed) => ManagementError::stale(
-                    "The local PR fixture",
-                    None,
-                    self.store.get(key).map(|item| item.version.get()),
-                ),
             })
     }
 
@@ -1442,4 +1457,48 @@ fn pull_request_value(input: &Input, project: &Value, actor: &Value) -> Value {
 
 fn to_value(fixture: &impl Serialize) -> Value {
     serde_json::to_value(fixture).expect("fixture types serialize to JSON")
+}
+
+#[cfg(test)]
+mod tests {
+    use azure_double_ambient::{Randomness, ServiceClock};
+    use serde_json::json;
+
+    use super::{EXISTS, Scenario, Scenarios};
+    use crate::git::Git;
+
+    fn scenario(title: &str) -> Scenario {
+        Scenario {
+            organization: "contoso".to_owned(),
+            project: json!({"id": "project"}),
+            actor: json!({"id": "author", "displayName": "Demo Author"}),
+            pull_request: json!({"pullRequestId": 42, "title": title,
+                "repository": {"id": "repository", "name": "review-demo"}}),
+            evidence: None,
+            iterations: Vec::new(),
+            threads: Vec::new(),
+            notifications: Vec::new(),
+        }
+    }
+
+    /// An import that finds the same fixture stored first, as by a concurrent import of the same
+    /// document, gets that fixture's version; a different fixture at the same IDs gets a conflict.
+    #[test]
+    fn an_import_that_loses_a_race_to_the_same_fixture_returns_its_version() {
+        let clock = ServiceClock::new();
+        let scenarios = Scenarios::new(clock.clone());
+        let git = Git::new(&Randomness::from_seed(1), clock);
+        let stored = scenarios
+            .add(&git, "key", scenario("First"))
+            .expect("the fixture is stored");
+        let again = scenarios
+            .add(&git, "key", scenario("First"))
+            .expect("the same fixture is accepted");
+        assert_eq!(again, stored);
+        let changed = scenarios
+            .add(&git, "key", scenario("Second"))
+            .expect_err("a changed fixture is refused");
+        assert_eq!((changed.code, changed.status.as_u16()), (EXISTS, 409));
+        assert!(!changed.message.contains("if-match"), "{}", changed.message);
+    }
 }
