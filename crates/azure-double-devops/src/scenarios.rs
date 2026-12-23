@@ -11,6 +11,7 @@ use azure_double_state::{Precondition, PutRefused, Store, Version};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::commits::Stamp;
 use crate::evidence::{self, Evidence, Identity};
 use crate::git::{Git, Repository as GitRepository, repository_url};
 use crate::projects::Projects;
@@ -636,8 +637,12 @@ impl Scenarios {
     }
 
     /// Serves the routes of one stored pull request. `git` holds the repositories created through
-    /// the API, which a completion checks and whose source branch it may delete.
+    /// the API, which a completion merges and whose source branch it may delete. A completion
+    /// merges once: when another write to the pull request intervenes, the retry records the same
+    /// merge. The branches and the pull request are stored separately, so if that write leaves the
+    /// pull request inactive, the merge stays and the completion returns 409.
     pub(crate) fn handle(&self, git: &Git, call: &Call<'_>) -> Response {
+        let mut merged = None;
         loop {
             let key = call_key(call);
             let Some(current) = self.store.get(&key) else {
@@ -656,7 +661,7 @@ impl Scenarios {
                 );
             }
             let mut next = (*current.value).clone();
-            let result = match self.change(&mut next, git, call) {
+            let result = match self.change(&mut next, (git, &mut merged), call) {
                 Ok(result) => result,
                 Err(response) => return response,
             };
@@ -683,7 +688,7 @@ impl Scenarios {
     fn change(
         &self,
         scenario: &mut Scenario,
-        git: &Git,
+        (git, merged): (&Git, &mut Option<Value>),
         call: &Call<'_>,
     ) -> Result<Value, Response> {
         if call.route == "devops.reviewer.delete" {
@@ -713,13 +718,7 @@ impl Scenarios {
                 return pull_requests::add_label(&mut scenario.pull_request, &input);
             }
             "devops.pullRequest.update" => {
-                let (now, _seconds) = service_time(&self.clock)?;
-                let commit = pull_requests::update(&mut scenario.pull_request, &input, &now)?;
-                if scenario.pull_request["status"] == "completed" {
-                    let others = self.active_branches(call, Some(&call_key(call)));
-                    pull_requests::complete(git, call, &scenario.pull_request, commit, &others)?;
-                }
-                return Ok(scenario.pull_request.clone());
+                return self.update(scenario, (git, merged), call, &input);
             }
             "devops.statuses.create" | "devops.statuses.update" => {
                 return self.statuses(scenario, call, input);
@@ -782,6 +781,39 @@ impl Scenarios {
         )?;
         reviewers[index]["isFlagged"] = input["isFlagged"].clone();
         Ok(reviewers[index].clone())
+    }
+
+    /// Updates the pull request and, when the update completes it, records the merge fields of a
+    /// completion that runs once per request.
+    fn update(
+        &self,
+        scenario: &mut Scenario,
+        (git, merged): (&Git, &mut Option<Value>),
+        call: &Call<'_>,
+        input: &Value,
+    ) -> Result<Value, Response> {
+        let (date, seconds) = service_time(&self.clock)?;
+        let commit = pull_requests::update(&mut scenario.pull_request, input, &date)?;
+        if scenario.pull_request["status"] != "completed" {
+            return Ok(scenario.pull_request.clone());
+        }
+        if merged.is_none() {
+            let now = Stamp { date, seconds };
+            let others = self.active_branches(call, Some(&call_key(call)));
+            *merged = Some(pull_requests::complete(
+                git,
+                call,
+                &scenario.pull_request,
+                commit,
+                &others,
+                &now,
+            )?);
+        }
+        let fields = merged.as_ref().and_then(Value::as_object);
+        for (field, value) in fields.expect("completion returns fields") {
+            scenario.pull_request[field] = value.clone();
+        }
+        Ok(scenario.pull_request.clone())
     }
 
     /// Posts a status to, or removes statuses from, an imported pull request's evidence.

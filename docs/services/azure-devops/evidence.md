@@ -40,5 +40,6 @@ The test starts and stops its own server and browser. Its browser-level outbound
 |---|---|
 | `zip` | Reads compressed VSIX entries without extracting files to disk. |
 | `roxmltree` | Parses the VSIX XML manifest rather than matching XML as text. |
+| `diffy` | Merges a text file that both branches of a pull request changed, line by line, when a completion merges them. |
 | `percent-encoding` | Decodes SDK query values as UTF-8 and encodes item paths in generated URLs. |
 | `azure-devops-extension-sdk` 5.0.0 | Supplies the portal's cross-document messaging module for the released extension SDK's handshake, request correlation, and function proxies. |

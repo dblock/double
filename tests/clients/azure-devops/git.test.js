@@ -437,3 +437,236 @@ test("the released client reads a created repository by name and keeps names uni
   assert.equal((await git.getRepository(named.id, project)).name, "fixture-name");
   assert.deepEqual((await git.getRepositories(project)).map(item => item.name).sort(), ["fixture-name", "imported-demo", "review-demo"]);
 });
+
+// Pull Requests - Update, GitPullRequestMergeStrategy: the target branch has "Main change" and the source branch
+// "Add feature" then "Edit readme", each on a different file, so every strategy merges without a conflict.
+async function mergeable(t, { conflict = false } = {}) {
+  const { git, id, project } = await setup(t);
+  const { commit: base } = await history(git, id, project);
+  const pushed = async (branch, old, comment, path, content, changeType) =>
+    (await git.createPush(push(branch, old, comment, path, content, changeType), id, project)).commits[0].commitId;
+  const target = await pushed(main, base, "Main change", conflict ? "/README.md" : "/main.txt", "Main\n", conflict ? 2 : 1);
+  const added = await pushed(feature, base, "Add feature", "/feature.txt", "Feature\n");
+  const source = await pushed(feature, added, "Edit readme", "/README.md", "Feature readme\n", 2);
+  const { pullRequestId } = await git.createPullRequest({ title: "Merge the feature", sourceRefName: feature, targetRefName: main }, id, project);
+  const complete = (completionOptions, commitId = source) => git.updatePullRequest({
+    status: types.PullRequestStatus.Completed, lastMergeSourceCommit: { commitId }, completionOptions,
+  }, id, pullRequestId, project);
+  const heads = async () => Object.fromEntries((await git.getRefs(id, project, "heads/")).map(ref => [ref.name, ref.objectId]));
+  const read = async (commitId, path) => (await item(git, id, project, commitId, path)).content;
+  return { git, id, project, base, target, added, source, pullRequestId, complete, heads, read };
+}
+
+const tree = files => hash("tree", Buffer.concat(Object.keys(files).sort().map(name => entry("100644", name, hash("blob", files[name])))));
+const merged = tree({ "README.md": "Feature readme\n", "feature.txt": "Feature\n", "main.txt": "Main\n" });
+
+async function checkCompleted(git, id, project, completed, { target, source, commitId, comment }) {
+  assert.equal(completed.status, types.PullRequestStatus.Completed);
+  assert.equal(completed.closedDate.toISOString(), "2030-01-02T03:04:05.000Z");
+  assert.equal(completed.mergeStatus, types.PullRequestAsyncStatus.Succeeded);
+  assert.equal(completed.completionQueueTime.toISOString(), "2030-01-02T03:04:05.000Z");
+  assert.equal(completed.lastMergeSourceCommit.commitId, source);
+  assert.equal(completed.lastMergeTargetCommit.commitId, target);
+  assert.equal(completed.lastMergeCommit.commitId, commitId);
+  assert.equal(completed.lastMergeCommit.comment, comment);
+  assert.deepEqual(await git.getPullRequest(id, completed.pullRequestId, project), completed);
+}
+
+test("completing a pull request merges it with a two-parent no-fast-forward commit by default", { timeout: 30000 }, async (t) => {
+  const { git, id, project, target, source, pullRequestId, complete, heads, read } = await mergeable(t);
+  const completed = await complete({ deleteSourceBranch: true });
+  const comment = `Merge pull request ${pullRequestId} from review-demo into main`;
+  const commitId = commitHash(merged, [target, source], comment);
+  await checkCompleted(git, id, project, completed, { target, source, commitId, comment });
+  assert.deepEqual(await heads(), { [main]: commitId });
+  const commit = await git.getCommit(commitId, id, project);
+  assert.deepEqual([commit.parents, commit.treeId, commit.comment], [[target, source], merged, comment]);
+  assert.deepEqual(commit.changeCounts, { Add: 1, Edit: 1, Delete: 0 });
+  assert.equal(commit.committer.date.toISOString(), "2030-01-02T03:04:05.000Z");
+  assert.deepEqual(await Promise.all(["/README.md", "/feature.txt", "/main.txt"].map(path => read(commitId, path))),
+    ["Feature readme\n", "Feature\n", "Main\n"]);
+  // The source commit is an ancestor of the merge through its second parent, so a branch at it fast-forwards.
+  const next = (await git.createPush(push(main, commitId, "After the merge", "/after.txt", "After\n"), id, project)).commits[0].commitId;
+  const [created] = await git.updateRefs([{ name: feature, oldObjectId: zero, newObjectId: source }], id, project);
+  const [ahead] = await git.updateRefs([{ name: feature, oldObjectId: source, newObjectId: next }], id, project);
+  assert.deepEqual([created.success, ahead.success], [true, true]);
+});
+
+test("a squash completion commits the merged files with one parent and the merge commit message", { timeout: 30000 }, async (t) => {
+  const { git, id, project, target, source, complete, heads } = await mergeable(t);
+  const comment = "Squash the feature";
+  const completed = await complete({ mergeStrategy: types.GitPullRequestMergeStrategy.Squash, mergeCommitMessage: comment });
+  const commitId = commitHash(merged, [target], comment);
+  await checkCompleted(git, id, project, completed, { target, source, commitId, comment });
+  assert.deepEqual(await heads(), { [main]: commitId, [feature]: source });
+  assert.deepEqual((await git.getCommit(commitId, id, project)).parents, [target]);
+});
+
+test("a rebase completion replays the source commits onto the target and moves both branches", { timeout: 30000 }, async (t) => {
+  const { git, id, project, target, source, complete, heads, read } = await mergeable(t);
+  const first = commitHash(tree({ "README.md": "Initial content\n", "feature.txt": "Feature\n", "main.txt": "Main\n" }), [target], "Add feature");
+  const second = commitHash(merged, [first], "Edit readme");
+  const completed = await complete({ mergeStrategy: types.GitPullRequestMergeStrategy.Rebase, mergeCommitMessage: "Unused" });
+  await checkCompleted(git, id, project, completed, { target, source, commitId: second, comment: "Edit readme" });
+  assert.deepEqual(await heads(), { [main]: second, [feature]: second });
+  assert.deepEqual((await git.getCommit(second, id, project)).parents, [first]);
+  assert.deepEqual((await git.getCommit(first, id, project)).parents, [target]);
+  assert.equal(await read(first, "/README.md"), "Initial content\n");
+});
+
+test("a rebase-merge completion rebases the source branch and merges it with a two-parent commit", { timeout: 30000 }, async (t) => {
+  const { git, id, project, target, source, pullRequestId, complete, heads } = await mergeable(t);
+  const first = commitHash(tree({ "README.md": "Initial content\n", "feature.txt": "Feature\n", "main.txt": "Main\n" }), [target], "Add feature");
+  const rebased = commitHash(merged, [first], "Edit readme");
+  const comment = `Merge pull request ${pullRequestId} from review-demo into main`;
+  const commitId = commitHash(merged, [target, rebased], comment);
+  const completed = await complete({ mergeStrategy: types.GitPullRequestMergeStrategy.RebaseMerge, deleteSourceBranch: true });
+  await checkCompleted(git, id, project, completed, { target, source, commitId, comment });
+  assert.deepEqual(await heads(), { [main]: commitId });
+  assert.deepEqual((await git.getCommit(commitId, id, project)).parents, [target, rebased]);
+});
+
+test("a completion whose branches change a file differently, or whose source commit is stale, changes nothing", { timeout: 30000 }, async (t) => {
+  const conflicting = await mergeable(t, { conflict: true });
+  const before = await conflicting.heads();
+  for (const mergeStrategy of [1, 2, 3, 4]) {
+    await assert.rejects(conflicting.complete({ mergeStrategy, deleteSourceBranch: true }), { statusCode: 409 });
+  }
+  assert.deepEqual(await conflicting.heads(), before);
+  const { git, id, project, pullRequestId } = conflicting;
+  assert.equal((await git.getPullRequest(id, pullRequestId, project)).status, types.PullRequestStatus.Active);
+
+  const stale = await mergeable(t);
+  const unchanged = await stale.heads();
+  await assert.rejects(stale.complete({}, stale.added), { statusCode: 409 });
+  assert.deepEqual(await stale.heads(), unchanged);
+  assert.equal((await stale.git.getPullRequest(stale.id, stale.pullRequestId, stale.project)).status, types.PullRequestStatus.Active);
+});
+
+test("a merging completion that would delete a branch another active pull request names changes nothing", { timeout: 30000 }, async (t) => {
+  const { git, id, project, base, pullRequestId, complete, heads } = await mergeable(t);
+  const release = "refs/heads/release";
+  await git.updateRefs([{ name: release, oldObjectId: zero, newObjectId: base }], id, project);
+  await git.createPullRequest({ title: "Backport", sourceRefName: feature, targetRefName: release }, id, project);
+  const before = await heads();
+  await assert.rejects(complete({ deleteSourceBranch: true }),
+    { statusCode: 501, message: "Deleting a branch that an active pull request names as its source or target is outside this Git scenario." });
+  assert.deepEqual(await heads(), before);
+  assert.equal((await git.getPullRequest(id, pullRequestId, project)).status, types.PullRequestStatus.Active);
+});
+// A repository whose main branch has the commit `base` and whose feature branch starts there, with helpers that push
+// one file change and that create and complete a pull request between two branches.
+async function branched(t, { files = { "/README.md": "Initial content\n" } } = {}) {
+  const { git, id, project } = await setup(t);
+  const [[first, content], ...rest] = Object.entries(files);
+  let base = (await git.createPush(push(main, zero, "Initialize", first, content), id, project)).commits[0].commitId;
+  for (const [path, text] of rest) {
+    base = (await git.createPush(push(main, base, `Add ${path}`, path, text), id, project)).commits[0].commitId;
+  }
+  await git.updateRefs([{ name: feature, oldObjectId: zero, newObjectId: base }], id, project);
+  const pushed = async (branch, old, comment, path, text, changeType) =>
+    (await git.createPush(push(branch, old, comment, path, text, changeType), id, project)).commits[0].commitId;
+  const request = async (sourceRefName, targetRefName, commitId) => {
+    const { pullRequestId } = await git.createPullRequest({ title: "Merge", sourceRefName, targetRefName }, id, project);
+    return completionOptions => git.updatePullRequest({
+      status: types.PullRequestStatus.Completed, lastMergeSourceCommit: { commitId }, completionOptions,
+    }, id, pullRequestId, project);
+  };
+  const heads = async () => Object.fromEntries((await git.getRefs(id, project, "heads/")).map(ref => [ref.name, ref.objectId]));
+  const read = async (commitId, path) => (await item(git, id, project, commitId, path)).content;
+  return { git, id, project, base, pushed, request, heads, read };
+}
+
+const lines = "one\ntwo\nthree\nfour\nfive\n";
+
+test("every strategy merges a file whose branches change different lines of it", { timeout: 60000 }, async (t) => {
+  for (const mergeStrategy of [1, 2, 3, 4]) {
+    const { git, id, project, base, pushed, request, heads, read } = await branched(t, { files: { "/README.md": lines } });
+    const target = await pushed(main, base, "Edit the first line", "/README.md", lines.replace("one", "ONE"), 2);
+    const source = await pushed(feature, base, "Edit the last line", "/README.md", lines.replace("five", "FIVE"), 2);
+    const completed = await (await request(feature, main, source))({ mergeStrategy });
+    assert.equal(completed.status, types.PullRequestStatus.Completed);
+    const head = (await heads())[main];
+    assert.equal(completed.lastMergeCommit.commitId, head);
+    assert.equal(await read(head, "/README.md"), "ONE\ntwo\nthree\nfour\nFIVE\n");
+    const { parents } = await git.getCommit(head, id, project);
+    assert.equal(parents[0], target, `strategy ${mergeStrategy}`);
+    assert.equal(parents.length, mergeStrategy === 1 || mergeStrategy === 4 ? 2 : 1, `strategy ${mergeStrategy}`);
+  }
+});
+
+test("a completion whose branches change the same line of a file, or place a file where the other has a directory, changes nothing", { timeout: 60000 }, async (t) => {
+  const overlapping = await branched(t, { files: { "/README.md": lines } });
+  await overlapping.pushed(main, overlapping.base, "Edit the middle", "/README.md", lines.replace("three", "THREE"), 2);
+  const source = await overlapping.pushed(feature, overlapping.base, "Edit the middle", "/README.md", lines.replace("three", "3"), 2);
+  const complete = await overlapping.request(feature, main, source);
+  const before = await overlapping.heads();
+  for (const mergeStrategy of [1, 2, 3, 4]) {
+    await assert.rejects(complete({ mergeStrategy }), { statusCode: 409, message: /change the same lines of a file/ });
+  }
+  assert.deepEqual(await overlapping.heads(), before);
+
+  const nested = await branched(t);
+  await nested.pushed(main, nested.base, "Add a file", "/docs", "File\n");
+  const inside = await nested.pushed(feature, nested.base, "Add a directory", "/docs/guide.md", "Guide\n");
+  const unchanged = await nested.heads();
+  await assert.rejects((await nested.request(feature, main, inside))({}), { statusCode: 409, message: /a file where the other has a directory/ });
+  assert.deepEqual(await nested.heads(), unchanged);
+});
+
+test("a rebase completion fast-forwards the target branch when it hasn't moved since the source branched", { timeout: 30000 }, async (t) => {
+  const { base, pushed, request, heads } = await branched(t);
+  const added = await pushed(feature, base, "Add feature", "/feature.txt", "Feature\n");
+  const source = await pushed(feature, added, "Edit readme", "/README.md", "Feature readme\n", 2);
+  const completed = await (await request(feature, main, source))({ mergeStrategy: types.GitPullRequestMergeStrategy.Rebase });
+  assert.deepEqual([completed.lastMergeTargetCommit.commitId, completed.lastMergeCommit.commitId], [base, source]);
+  assert.deepEqual(await heads(), { [main]: source, [feature]: source });
+});
+
+test("a merge commit message over 4096 bytes is not supported, and a rebase completion ignores it", { timeout: 30000 }, async (t) => {
+  const { git, id, project, pullRequestId, complete, heads } = await mergeable(t);
+  const mergeCommitMessage = "m".repeat(4097);
+  const before = await heads();
+  for (const mergeStrategy of [1, 2, 4]) {
+    await assert.rejects(complete({ mergeStrategy, mergeCommitMessage }),
+      { statusCode: 501, message: "A merge commit message is limited to 4096 bytes, like a pushed commit's comment." });
+  }
+  assert.deepEqual(await heads(), before);
+  assert.equal((await git.getPullRequest(id, pullRequestId, project)).status, types.PullRequestStatus.Active);
+  const completed = await complete({ mergeStrategy: types.GitPullRequestMergeStrategy.Rebase, mergeCommitMessage });
+  assert.equal(completed.status, types.PullRequestStatus.Completed);
+});
+
+test("completing branches with unrelated histories, more than one merge base, or a rebased merge commit is not supported", { timeout: 60000 }, async (t) => {
+  const unrelated = await branched(t);
+  const orphan = "refs/heads/orphan";
+  const root = await unrelated.pushed(orphan, zero, "Start over", "/other.txt", "Other\n");
+  await assert.rejects((await unrelated.request(orphan, main, root))({}),
+    { statusCode: 501, message: "Completing a pull request whose source and target branches share no commit is not supported." });
+
+  // Main and the feature branch each merge the other's first commit, so their heads have two best common ancestors.
+  const crossed = await branched(t);
+  const side = "refs/heads/side";
+  const mainFirst = await crossed.pushed(main, crossed.base, "Main change", "/main.txt", "Main\n");
+  const featureFirst = await crossed.pushed(feature, crossed.base, "Add feature", "/feature.txt", "Feature\n");
+  await crossed.git.updateRefs([{ name: side, oldObjectId: zero, newObjectId: mainFirst }], crossed.id, crossed.project);
+  await (await crossed.request(feature, main, featureFirst))({});
+  const { lastMergeCommit } = await (await crossed.request(side, feature, mainFirst))({});
+  await assert.rejects((await crossed.request(feature, main, lastMergeCommit.commitId))({}),
+    { statusCode: 501, message: "Completing a pull request whose branches have more than one merge base is not supported." });
+
+  // The feature branch merges a side branch, so rebasing it would replay a merge commit.
+  const merging = await branched(t);
+  await merging.git.updateRefs([{ name: side, oldObjectId: zero, newObjectId: merging.base }], merging.id, merging.project);
+  const sideFirst = await merging.pushed(side, merging.base, "Side change", "/side.txt", "Side\n");
+  await merging.pushed(feature, merging.base, "Add feature", "/feature.txt", "Feature\n");
+  await merging.pushed(main, merging.base, "Main change", "/main.txt", "Main\n");
+  const merged = (await (await merging.request(side, feature, sideFirst))({})).lastMergeCommit.commitId;
+  const before = await merging.heads();
+  const rebasing = await merging.request(feature, main, merged);
+  for (const mergeStrategy of [3, 4]) {
+    await assert.rejects(rebasing({ mergeStrategy }),
+      { statusCode: 501, message: "Rebasing a pull request whose source branch contains a merge commit is not supported." });
+  }
+  assert.deepEqual(await merging.heads(), before);
+});

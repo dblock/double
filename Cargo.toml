@@ -15,6 +15,7 @@ arc-swap = "1.9.5"
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["non-fips", "alloc", "prebuilt-nasm"] }
 base64 = "0.23.1"
 boon = "0.6.1"
+diffy = "0.5.2"
 pem = { version = "4.0.0", default-features = false, features = ["std"] }
 percent-encoding = "2.3.2"
 pulldown-cmark = { version = "0.13.6", default-features = false }

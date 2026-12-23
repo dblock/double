@@ -15,6 +15,7 @@ mod declaration;
 mod evidence;
 mod extensions;
 mod git;
+mod merges;
 mod pipelines;
 mod projects;
 mod protocol;

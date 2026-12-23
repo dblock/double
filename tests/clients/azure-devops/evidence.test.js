@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import net from "node:net";
 import { test } from "node:test";
 import sdk from "azure-devops-node-api";
-import { GitPullRequestMergeStrategy, GitStatusState, PullRequestStatus } from "azure-devops-node-api/interfaces/GitInterfaces.js";
+import { GitPullRequestMergeStrategy, GitStatusState, PullRequestAsyncStatus, PullRequestStatus } from "azure-devops-node-api/interfaces/GitInterfaces.js";
 import { PolicyEvaluationStatus } from "azure-devops-node-api/interfaces/PolicyInterfaces.js";
 import { client, createProject, createReviewWorkflow, instant, marker, start } from "./scenario-client.js";
 
@@ -415,11 +415,6 @@ test("the released client completes a pull request whose target branch contains 
     status: PullRequestStatus.Completed, lastMergeSourceCommit: { commitId },
     completionOptions: { mergeStrategy: GitPullRequestMergeStrategy.NoFastForward, deleteSourceBranch: true },
   });
-  // The target branch doesn't contain the source commit yet, so completion needs a merge.
-  await assert.rejects(git.updatePullRequest(deleting(source), id, pullRequestId, project),
-    { statusCode: 501, message: "Completing a pull request that requires a merge is not supported yet." });
-  await assert.rejects(git.updatePullRequest({ status: PullRequestStatus.Completed }, id, pullRequestId, project), { statusCode: 501 });
-  assert.equal(await statusOf(pullRequestId), PullRequestStatus.Active);
   assert.deepEqual(Object.keys(await heads()), ["refs/heads/main", "refs/heads/topic"]);
 
   // A completion never deletes the default branch.
@@ -451,6 +446,11 @@ test("the released client completes a pull request whose target branch contains 
   assert.equal(completed.status, PullRequestStatus.Completed);
   assert.equal(completed.closedDate.toISOString(), "2030-01-02T03:04:05.000Z");
   assert.equal(completed.lastMergeSourceCommit.commitId, source);
+  // Nothing merges, so the target head the completion found is also its merge commit.
+  assert.equal(completed.mergeStatus, PullRequestAsyncStatus.Succeeded);
+  assert.equal(completed.completionQueueTime.toISOString(), "2030-01-02T03:04:05.000Z");
+  assert.equal(completed.lastMergeTargetCommit.commitId, source);
+  assert.equal(completed.lastMergeCommit.commitId, source);
   assert.deepEqual(completed.labels, [{ name: "ready", active: true }]);
   assert.deepEqual(await heads(), { "refs/heads/main": source, "refs/heads/release": base });
   assert.deepEqual((await git.getPullRequests(id, { status: PullRequestStatus.Completed }, project)).map(pr => pr.pullRequestId),

@@ -1,4 +1,4 @@
-//! In-memory text snapshots and canonical Git blob, tree and linear commit objects.
+//! In-memory text snapshots and canonical Git blob, tree and commit objects.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -104,18 +104,14 @@ pub(crate) fn push(
     for input in &input.commits {
         let prior = parent.as_ref().and_then(|id| repository.commits.get(id));
         let commit = create(prior, input, &date, seconds)?;
-        let id = commit.metadata["commitId"]
-            .as_str()
-            .expect("a commit has an ID")
-            .to_owned();
-        let mut commit = commit;
-        commit.metadata["url"] = json!(format!(
-            "{}/commits/{id}",
-            repository.metadata["url"].as_str().expect("repository URL")
-        ));
-        let stored = repository.commits.entry(id.clone()).or_insert(commit);
-        commits.push(stored.metadata.clone());
-        parent = Some(id);
+        let stored = store(repository, commit);
+        parent = Some(
+            stored["commitId"]
+                .as_str()
+                .expect("a commit has an ID")
+                .to_owned(),
+        );
+        commits.push(stored);
     }
     let id = parent.expect("a push has at least one commit");
     repository.refs.insert(update.name.clone(), id.clone());
@@ -162,35 +158,123 @@ fn create(
         let kind = change_file(&mut files, change)?;
         counts[kind] = json!(counts[kind].as_u64().expect("a change count is an integer") + 1);
     }
-    if files.len() > 1024 || files.values().map(|text| text.len()).sum::<usize>() > 16 * 1024 * 1024
-    {
-        return Err(unsupported(
-            "A local commit snapshot supports at most 1024 files and 16 MiB of text.",
-        ));
+    let stamp = Stamp {
+        date: date.to_owned(),
+        seconds,
+    };
+    Draft {
+        files,
+        parents: parent
+            .map(|commit| {
+                commit.metadata["commitId"]
+                    .as_str()
+                    .expect("commit ID")
+                    .to_owned()
+            })
+            .into_iter()
+            .collect(),
+        comment: &input.comment,
+        counts,
+        author: stamp.clone(),
+        committer: stamp,
     }
-    let tree = tree_id(&files, "/");
-    let parent_id = parent.map(|commit| commit.metadata["commitId"].as_str().expect("commit ID"));
-    let mut body = format!("tree {tree}\n");
-    if let Some(id) = parent_id {
-        writeln!(body, "parent {id}").expect("writing to a String cannot fail");
+    .commit()
+}
+
+/// The date of a commit's author or committer, in RFC 3339 and in seconds since the Unix epoch.
+#[derive(Clone)]
+pub(crate) struct Stamp {
+    pub(crate) date: String,
+    pub(crate) seconds: i64,
+}
+
+/// A commit's snapshot, parents, message, change counts and dates, before hashing. Every commit
+/// has the fictional `Local Author` identity.
+pub(crate) struct Draft<'a> {
+    pub(crate) files: BTreeMap<String, Arc<str>>,
+    pub(crate) parents: Vec<String>,
+    pub(crate) comment: &'a str,
+    pub(crate) counts: Value,
+    pub(crate) author: Stamp,
+    pub(crate) committer: Stamp,
+}
+
+impl Draft<'_> {
+    /// Hashes the canonical tree and commit objects, refusing a snapshot over the local limits.
+    pub(crate) fn commit(self) -> Result<Commit, Response> {
+        let files = self.files;
+        if files.len() > 1024
+            || files.values().map(|text| text.len()).sum::<usize>() > 16 * 1024 * 1024
+        {
+            return Err(unsupported(
+                "A local commit snapshot supports at most 1024 files and 16 MiB of text.",
+            ));
+        }
+        let tree = tree_id(&files, "/");
+        let mut body = format!("tree {tree}\n");
+        for id in &self.parents {
+            writeln!(body, "parent {id}").expect("writing to a String cannot fail");
+        }
+        let line =
+            |stamp: &Stamp| format!("Local Author <author@example.test> {} +0000", stamp.seconds);
+        write!(
+            body,
+            "author {}\ncommitter {}\n\n{}",
+            line(&self.author),
+            line(&self.committer),
+            self.comment
+        )
+        .expect("writing to a String cannot fail");
+        let id = hash("commit", body.as_bytes());
+        let identity = |stamp: &Stamp| json!({ "name": "Local Author", "email": "author@example.test", "date": stamp.date });
+        Ok(Commit {
+            metadata: json!({
+                "commitId": id, "treeId": tree, "parents": self.parents,
+                "comment": self.comment, "author": identity(&self.author),
+                "committer": identity(&self.committer), "changeCounts": self.counts,
+            }),
+            files: Arc::new(files),
+        })
     }
-    let identity = format!("Local Author <author@example.test> {seconds} +0000");
-    write!(
-        body,
-        "author {identity}\ncommitter {identity}\n\n{}",
-        input.comment
-    )
-    .expect("writing to a String cannot fail");
-    let id = hash("commit", body.as_bytes());
-    let identity = json!({ "name": "Local Author", "email": "author@example.test", "date": date });
-    Ok(Commit {
-        metadata: json!({
-            "commitId": id, "treeId": tree, "parents": parent_id.into_iter().collect::<Vec<_>>(),
-            "comment": input.comment, "author": identity, "committer": identity,
-            "changeCounts": counts,
-        }),
-        files: Arc::new(files),
-    })
+}
+
+/// Stores a commit under its ID with its repository URL, keeping the metadata of an identical
+/// commit stored earlier, and returns the stored metadata.
+pub(crate) fn store(repository: &mut Repository, mut commit: Commit) -> Value {
+    let id = commit.metadata["commitId"]
+        .as_str()
+        .expect("a commit has an ID")
+        .to_owned();
+    commit.metadata["url"] = json!(format!(
+        "{}/commits/{id}",
+        repository.metadata["url"].as_str().expect("repository URL")
+    ));
+    repository
+        .commits
+        .entry(id)
+        .or_insert(commit)
+        .metadata
+        .clone()
+}
+
+/// The `changeCounts` of the snapshot `after` relative to `before`.
+pub(crate) fn counts(
+    before: &BTreeMap<String, Arc<str>>,
+    after: &BTreeMap<String, Arc<str>>,
+) -> Value {
+    let added = after
+        .keys()
+        .filter(|path| !before.contains_key(*path))
+        .count();
+    let edited = after
+        .iter()
+        .filter(|(path, text)| before.get(*path).is_some_and(|old| old != *text))
+        .count();
+    let deleted = before
+        .keys()
+        .filter(|path| !after.contains_key(*path))
+        .count();
+    json!({ "Add": added, "Edit": edited, "Delete": deleted })
 }
 
 fn change_file(

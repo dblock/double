@@ -253,32 +253,27 @@ impl Git {
         }
     }
 
-    /// Deletes the branch `name` of the call's repository when it points at `old`, as a ref update
-    /// with `old` as `oldObjectId` does, including its refusal of the default branch and of the
-    /// branches in `in_review`. A branch that moved or is missing is left as it is.
-    pub(crate) fn delete_branch(
+    /// Applies `change` to a copy of the call's repository and stores the copy if the repository
+    /// hasn't changed since it was read, retrying otherwise.
+    pub(crate) fn modify<T>(
         &self,
         call: &Call<'_>,
-        update: &RefUpdate,
-        in_review: &BTreeSet<String>,
-    ) -> Result<(), Response> {
+        change: impl Fn(&mut Repository) -> Result<T, Response>,
+    ) -> Result<T, Response> {
         let key = repository_key(call);
         loop {
             let current = self
                 .store
                 .get(&key)
                 .ok_or_else(|| not_found("RepositoryNotFound"))?;
-            if current.value.refs.get(&update.name) != Some(&update.old_object_id) {
-                return Ok(());
-            }
             let mut next = (*current.value).clone();
-            delete_ref(&mut next, update, in_review)?;
+            let result = change(&mut next)?;
             if self
                 .store
                 .put(&key, next, Precondition::Matches(current.version))
                 .is_ok()
             {
-                return Ok(());
+                return Ok(result);
             }
         }
     }
@@ -532,6 +527,30 @@ fn update_refs(
     Ok(ref_result(update, new, status))
 }
 
+/// Deletes the branch `name` when its head is `expected`, as a ref update with that commit as
+/// `oldObjectId` does, including its refusal of the default branch and of the branches in
+/// `in_review`. A missing branch, or one that moved, is left as it is.
+pub(crate) fn delete_head(
+    repository: &mut Repository,
+    name: &str,
+    expected: &str,
+    in_review: &BTreeSet<String>,
+) -> Result<(), Response> {
+    if repository
+        .refs
+        .get(name)
+        .is_none_or(|head| head != expected)
+    {
+        return Ok(());
+    }
+    let update = RefUpdate {
+        name: name.to_owned(),
+        old_object_id: expected.to_owned(),
+        new_object_id: Some(ZERO.to_owned()),
+    };
+    delete_ref(repository, &update, in_review).map(|_result| ())
+}
+
 /// Deletes a branch when `oldObjectId` names its current commit, the compare-and-swap other ref
 /// updates use. A missing branch reports `succeededNonExistentRef`, which the `GitRefUpdateStatus`
 /// enumeration describes as a successful delete of a ref that doesn't exist. `in_review` holds
@@ -578,19 +597,38 @@ fn ref_result(update: &RefUpdate, new: &str, status: &str) -> Value {
     }] })
 }
 
-/// Whether `old` is `new` or one of its ancestors.
+/// Whether `old` is `new` or one of its ancestors through any parent.
 pub(crate) fn ancestor(repository: &Repository, old: &str, new: &str) -> bool {
-    let mut current = Some(new);
-    while let Some(id) = current {
-        if id == old {
-            return true;
+    walk(repository, new, Some(old)).contains(old)
+}
+
+/// The commit `id` and its ancestors through every parent.
+pub(crate) fn ancestors<'a>(repository: &'a Repository, id: &'a str) -> BTreeSet<&'a str> {
+    walk(repository, id, None)
+}
+
+/// The commits reachable from `id` through every parent, stopping once `until` is reached.
+fn walk<'a>(repository: &'a Repository, id: &'a str, until: Option<&str>) -> BTreeSet<&'a str> {
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![id];
+    while let Some(id) = pending.pop() {
+        if until == Some(id) {
+            seen.insert(id);
+            break;
         }
-        current = repository
-            .commits
-            .get(id)
-            .and_then(|commit| commit.metadata["parents"][0].as_str());
+        if seen.insert(id)
+            && let Some(commit) = repository.commits.get(id)
+        {
+            pending.extend(
+                commit.metadata["parents"]
+                    .as_array()
+                    .expect("a commit has parents")
+                    .iter()
+                    .map(|parent| parent.as_str().expect("a parent is an ID")),
+            );
+        }
     }
-    false
+    seen
 }
 
 /// The REST URL of the repository `id` in the call's project.

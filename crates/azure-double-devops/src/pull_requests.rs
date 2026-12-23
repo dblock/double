@@ -10,8 +10,9 @@ use azure_double_provider::{Call, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commits::{RefUpdate, ZERO, invalid};
-use crate::git::{Git, Repository, actor, ancestor};
+use crate::commits::{Stamp, invalid};
+use crate::git::{Git, Repository, actor};
+use crate::merges;
 use crate::protocol::{error, identifier, input, service_time, unsupported};
 
 #[derive(Deserialize)]
@@ -281,9 +282,10 @@ pub(crate) fn new_status(input: &Value) -> Result<Option<&'static str>, Response
 }
 
 /// Applies an update's status and completion options, and returns the commit that a completion
-/// names as `lastMergeSourceCommit`. The update doesn't merge branches. Pull Requests - Update
-/// lists status, title, description, completionOptions, mergeOptions, autoCompleteSetBy.id and
-/// targetRefName as the fields it changes, so the commit only checks a completion and isn't stored.
+/// names as `lastMergeSourceCommit`. Completion merges separately, through [`complete`]. Pull
+/// Requests - Update lists status, title, description, completionOptions, mergeOptions,
+/// autoCompleteSetBy.id and targetRefName as the fields it changes, so the commit only checks a
+/// completion and isn't stored.
 pub(crate) fn update(
     pull_request: &mut Value,
     input: &Value,
@@ -342,50 +344,39 @@ pub(crate) fn update(
     Ok(commit)
 }
 
-/// Completes a pull request whose target branch already contains `commit`, or the pull request's
-/// own `lastMergeSourceCommit` when the update names none, since the double doesn't merge. When the
-/// completion options ask, it then deletes the source branch if it still points at that commit,
-/// unless another active pull request names it, which `others` holds.
+/// Completes a pull request in its Git repository, merging `commit`, or the pull request's own
+/// `lastMergeSourceCommit` when the update names none, with its completion options when the target
+/// branch doesn't contain it, and returns the merge fields the pull request gains. `others` holds
+/// the branches that other active pull requests name, which a completion doesn't delete.
 pub(crate) fn complete(
     git: &Git,
     call: &Call<'_>,
     pull_request: &Value,
     commit: Option<String>,
     others: &BTreeSet<String>,
-) -> Result<(), Response> {
-    let repository = git.repository(call).map_err(|_missing| {
+    now: &Stamp,
+) -> Result<Value, Response> {
+    git.repository(call).map_err(|_missing| {
         unsupported(
             "Completing a pull request needs its Git repository, and this one was imported without one.",
         )
     })?;
-    let commit = commit.or_else(|| {
-        pull_request["lastMergeSourceCommit"]["commitId"]
-            .as_str()
-            .map(str::to_owned)
-    });
-    let target = pull_request["targetRefName"]
-        .as_str()
-        .and_then(|target| repository.refs.get(target));
-    let Some(commit) =
-        commit.filter(|commit| target.is_some_and(|target| ancestor(&repository, commit, target)))
-    else {
-        return Err(unsupported(
-            "Completing a pull request that requires a merge is not supported yet.",
-        ));
-    };
-    if pull_request["completionOptions"]["deleteSourceBranch"] == true {
-        let update = RefUpdate {
-            name: pull_request["sourceRefName"]
+    let commit = commit
+        .or_else(|| {
+            pull_request["lastMergeSourceCommit"]["commitId"]
                 .as_str()
-                .expect("a stored pull request has a source branch")
-                .to_owned(),
-            old_object_id: commit,
-            new_object_id: Some(ZERO.to_owned()),
-        };
-        git.delete_branch(call, &update, others)?;
-    }
-    Ok(())
+                .map(str::to_owned)
+        })
+        .ok_or_else(|| {
+            unsupported(
+                "Completing a pull request needs lastMergeSourceCommit, the source commit it merges.",
+            )
+        })?;
+    git.modify(call, |repository| {
+        merges::complete(repository, pull_request, &commit, others, now)
+    })
 }
+
 /// Completion options from their names, or the merge strategy's `GitPullRequestMergeStrategy`
 /// number, which the released client sends.
 fn completion_options(input: &Value) -> Result<CompletionOptions, Response> {

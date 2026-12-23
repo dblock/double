@@ -190,6 +190,7 @@ dependencies = [
  "azure-double-provider",
  "azure-double-state",
  "base64 0.23.1",
+ "diffy",
  "percent-encoding",
  "ring",
  "roxmltree",
@@ -669,6 +670,15 @@ name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
+
+[[package]]
+name = "diffy"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e3dc2f773b6aaa63b1a7684b8589f670a8a0146a510b74d23a401c882364b49"
+dependencies = [
+ "hashbrown 0.17.2",
+]
 
 [[package]]
 name = "digest"
