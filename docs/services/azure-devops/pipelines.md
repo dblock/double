@@ -1,6 +1,6 @@
 # Queue and Complete Pipeline Runs
 
-The Azure DevOps provider serves the [Pipelines](https://learn.microsoft.com/en-us/rest/api/azure/devops/pipelines/pipelines?view=azure-devops-rest-7.1) and [Runs](https://learn.microsoft.com/en-us/rest/api/azure/devops/pipelines/runs?view=azure-devops-rest-7.1) routes of the Pipelines REST API, so a client such as a merge tool built on the REST API can queue a validation run and wait for its result. Azure Double has no pipeline YAML and runs nothing: a pipeline is a name you register, and a run stays `inProgress` until you complete it with the result your test needs. Runs don't queue [agent jobs](agents.md).
+The Azure DevOps provider serves the [Pipelines](https://learn.microsoft.com/en-us/rest/api/azure/devops/pipelines/pipelines?view=azure-devops-rest-7.1) and [Runs](https://learn.microsoft.com/en-us/rest/api/azure/devops/pipelines/runs?view=azure-devops-rest-7.1) routes of the Pipelines REST API and the build [Tags](https://learn.microsoft.com/en-us/rest/api/azure/devops/build/tags?view=azure-devops-rest-7.1) routes, so a client such as a merge tool built on the REST API can queue a validation run, wait for its result, and tag its build. Azure Double has no pipeline YAML and runs nothing: a pipeline is a name you register, and a run stays `inProgress` until you complete it with the result your test needs. Runs don't queue [agent jobs](agents.md).
 
 ## Register a Pipeline
 
@@ -45,4 +45,15 @@ azure-double devops pipeline run complete --organization contoso --project-id 17
 
 The run becomes `completed` with that `result`, and its `finishedDate` comes from the service clock. Completing a run twice returns `409`. Both commands are in the [management reference](../../management-reference.md).
 
-The [operation coverage](operations.md#pipelines) lists the routes, the refused inputs, and the choices Azure Double makes without a published source.
+## Tag the Build
+
+A client tags a running or completed build with [Tags - Add Build Tag](https://learn.microsoft.com/en-us/rest/api/azure/devops/build/tags/add-build-tag?view=azure-devops-rest-7.1) and reads its tags with [Tags - Get Build Tags](https://learn.microsoft.com/en-us/rest/api/azure/devops/build/tags/get-build-tags?view=azure-devops-rest-7.1):
+
+```javascript
+const build = await connection.getBuildApi();
+await build.addBuildTag(project, run.id, "merge-validated");
+```
+
+A build keeps each tag once. A tag of only white space, or one that isn't UTF-8 once percent-decoded, returns `400`.
+
+The [operation coverage](operations.md#pipelines-and-build-tags) lists the routes, the refused inputs, and the choices Azure Double makes without a published source.

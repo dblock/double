@@ -145,3 +145,32 @@ test("the released client's runs refuse what Azure Double doesn't model and leav
   assert.deepEqual((await pipelines.listRuns(project, pipelineId)).map(({ id }) => id), [queued.id]);
   assert.equal((await pipelines.rest.get(runs(other))).statusCode, 404);
 });
+
+test("the released client tags a run's build", { timeout: 20000 }, async (t) => {
+  const { endpoints, api, project, other, pipelineId } = await registered(t);
+  const pipelines = await api.getPipelinesApi();
+  const first = await pipelines.runPipeline({}, project, pipelineId);
+  const second = await pipelines.runPipeline({}, project, pipelineId);
+
+  const build = await api.getBuildApi();
+  assert.deepEqual(await build.addBuildTag(project, first.id, "merge-validated"), ["merge-validated"]);
+  assert.deepEqual(await build.addBuildTag(project, first.id, "Release candidate"), ["Release candidate", "merge-validated"]);
+  assert.deepEqual(await build.addBuildTag(project, first.id, "merge-validated"), ["Release candidate", "merge-validated"]);
+  assert.deepEqual(await build.getBuildTags(project, first.id), ["Release candidate", "merge-validated"]);
+  assert.deepEqual(await build.getBuildTags(project, second.id), []);
+
+  const tagUrl = (inProject, id, tag) => new URL(
+    `fabrikam/${inProject}/_apis/build/builds/${id}/tags/${tag}?api-version=7.1`, endpoints.devOps,
+  ).href;
+  const put = (url) => build.rest.replace(url, null).catch((error) => error);
+  assert.equal((await put(tagUrl(project, first.id, "%20"))).statusCode, 400);
+  assert.equal((await put(tagUrl(project, first.id, "%FF"))).statusCode, 400);
+  assert.equal((await put(tagUrl(project, second.id + 1, "merge-validated"))).statusCode, 404);
+  assert.equal((await put(tagUrl(other, first.id, "merge-validated"))).statusCode, 404);
+  const tagsUrl = (inProject, id) => new URL(
+    `fabrikam/${inProject}/_apis/build/builds/${id}/tags?api-version=7.1`, endpoints.devOps,
+  ).href;
+  assert.equal((await build.rest.get(tagsUrl(other, first.id))).statusCode, 404);
+  assert.equal((await build.rest.get(tagsUrl(project, second.id + 1))).statusCode, 404);
+  assert.deepEqual(await build.getBuildTags(project, first.id), ["Release candidate", "merge-validated"]);
+});

@@ -1,8 +1,9 @@
-//! Pipelines a test registers with the management command `devops pipeline create`, and the runs
-//! a client queues for them. A pipeline has no YAML and runs nothing. See
-//! docs/services/azure-devops/pipelines.md.
+//! Pipelines a test registers with the management command `devops pipeline create`, the runs a
+//! client queues for them, and the tags on those runs' builds. A pipeline has no YAML and runs
+//! nothing. See docs/services/azure-devops/pipelines.md.
 
 mod runs;
+mod tags;
 
 use std::collections::BTreeMap;
 
@@ -18,7 +19,7 @@ use crate::projects::Projects;
 use crate::protocol::{area_locations, error, json_response, organization_url};
 use crate::shared::Shared;
 
-/// The routes the released client's `PipelinesApi` calls.
+/// The routes the released client's `PipelinesApi` and `BuildApi` tag methods call.
 pub(crate) fn routes() -> Vec<Route> {
     [
         (
@@ -46,6 +47,7 @@ pub(crate) fn routes() -> Vec<Route> {
         host: Host::DevOps,
     })
     .chain(runs::routes())
+    .chain(tags::routes())
     .collect()
 }
 
@@ -141,6 +143,9 @@ impl Pipelines {
             "devops.pipelines.runs.list" | "devops.pipelines.runs.get" => {
                 self.read_runs(call, organization)
             }
+            "devops.pipelines.buildLocations" => tags::locations(),
+            "devops.pipelines.tags.list" => self.list_tags(call, organization),
+            "devops.pipelines.tags.add" => self.add_tag(call, organization),
             _ => self.with_pipeline(call, organization, |_, id, pipeline, urls| {
                 json_response(StatusCode::OK, &urls.pipeline_json(id, pipeline))
             }),

@@ -1,7 +1,7 @@
 //! The runs a client queues for a registered pipeline. A run stays `inProgress` until the
 //! management command `devops pipeline run complete` sets its result.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use azure_double_ambient::ServiceClock;
 use azure_double_provider::http::{Method, StatusCode};
@@ -66,6 +66,7 @@ pub(super) struct Run {
     repository: Option<Value>,
     variables: Option<Value>,
     template_parameters: Option<Value>,
+    pub(super) tags: BTreeSet<String>,
 }
 
 /// The body of Runs - Run Pipeline. Any field this type doesn't list returns `501`.
@@ -245,6 +246,7 @@ impl Pipelines {
                     repository: repository.clone(),
                     variables: variables.clone(),
                     template_parameters: template_parameters.clone(),
+                    tags: BTreeSet::new(),
                 };
                 let body = urls.run_json(id, &run, &pipeline);
                 org.runs.insert(id, run);

@@ -429,6 +429,7 @@ pub(crate) fn resource_areas(call: &Call<'_>) -> Response {
         ("4e080c62-fa21-4fbc-8fef-2a10a2b38049", "git"),
         ("fb13a388-40dd-4a04-b530-013a739c72ef", "policy"),
         ("5264459e-e5e0-4bd8-b118-0985e68a4ec5", "pipelines"),
+        ("965220d5-5bb9-42cf-8d67-9b146df2a5a4", "build"),
     ]
     .into_iter()
     .map(|(id, name)| json!({ "id": id, "name": name, "locationUrl": organization_url(call) }))
