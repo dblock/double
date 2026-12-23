@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use azure_double_ambient::ServiceClock;
+use azure_double_guid::Guid;
 use azure_double_provider::http::{Method, StatusCode};
 use azure_double_provider::{
     Call, Field, Host, Kind, Manage, ManagementError, Operation, Output, Record, Reply, Response,
@@ -10,6 +11,7 @@ use azure_double_provider::{
 use azure_double_state::{Precondition, PutRefused, Store, Version};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 
 use crate::commits::Stamp;
 use crate::evidence::{self, Evidence, Identity};
@@ -17,7 +19,7 @@ use crate::git::{Git, Repository as GitRepository, repository_url};
 use crate::policies::Policies;
 use crate::projects::Projects;
 use crate::protocol::{
-    decoded_query, error, identifier, json_response, organization_url, paging, refuse_links,
+    date, decoded_query, error, identifier, json_response, organization_url, paging, refuse_links,
     service_time, unsupported,
 };
 use crate::pull_requests::{self, CompletionOptions, MergeCommit, reviewer_index};
@@ -1408,6 +1410,9 @@ struct Search {
     target: Option<String>,
     source: Option<String>,
     reviewer: Option<String>,
+    range: &'static str,
+    min: Option<OffsetDateTime>,
+    max: Option<OffsetDateTime>,
     skip: usize,
     top: usize,
 }
@@ -1419,24 +1424,46 @@ impl Search {
                 "Send search criteria as searchCriteria.status, searchCriteria.targetRefName and the other searchCriteria fields.",
             ));
         }
-        if decoded_query(call, "searchCriteria.minTime")?.is_some()
-            || decoded_query(call, "searchCriteria.queryTimeRangeType")?.is_some()
-        {
-            return Err(unsupported(
-                "Imported pull requests carry no creation date, so searchCriteria.minTime and searchCriteria.queryTimeRangeType aren't served.",
-            ));
-        }
         refuse_links(call, "Pull request lists")?;
         let (skip, top) = paging(call)?;
+        let time = |name: &str| -> Result<Option<OffsetDateTime>, Response> {
+            decoded_query(call, name)?
+                .map(|text| {
+                    date(&text).ok_or_else(|| {
+                        unsupported(&format!("Send {name} as an RFC 3339 or RFC 2822 date."))
+                    })
+                })
+                .transpose()
+        };
         Ok(Self {
             statuses: statuses(decoded_query(call, "searchCriteria.status")?.as_deref())?,
-            repository: decoded_query(call, "searchCriteria.repositoryId")?,
+            repository: decoded_query(call, "searchCriteria.repositoryId")?
+                .map(repository_guid)
+                .transpose()?,
             target: decoded_query(call, "searchCriteria.targetRefName")?,
             source: decoded_query(call, "searchCriteria.sourceRefName")?,
             reviewer: decoded_query(call, "searchCriteria.reviewerId")?,
+            range: range(decoded_query(call, "searchCriteria.queryTimeRangeType")?.as_deref())?,
+            min: time("searchCriteria.minTime")?,
+            max: time("searchCriteria.maxTime")?,
             skip,
             top,
         })
+    }
+
+    /// Whether the pull request was created, or closed, strictly after `min` and before `max`,
+    /// as the references word both bounds. A pull request without the date, such as an imported
+    /// one without a creation date or an active one, matches no time range.
+    fn in_range(&self, pull_request: &Value) -> bool {
+        if self.min.is_none() && self.max.is_none() {
+            return true;
+        }
+        pull_request[self.range]
+            .as_str()
+            .and_then(date)
+            .is_some_and(|when| {
+                self.min.is_none_or(|min| when > min) && self.max.is_none_or(|max| when < max)
+            })
     }
 
     fn matches(&self, scenario: &Scenario) -> bool {
@@ -1452,6 +1479,7 @@ impl Search {
             .as_str()
             .is_some_and(|status| self.statuses.contains(&status))
             && same(&self.repository, &pull_request["repository"]["id"])
+            && self.in_range(pull_request)
             && self
                 .target
                 .as_ref()
@@ -1470,6 +1498,47 @@ impl Search {
                     })
             })
     }
+}
+
+/// The pull request date a `searchCriteria.queryTimeRangeType` compares. The specification
+/// names `created` and `closed`, and says the type "Defaults to Created if unset"; the released
+/// client sends the `PullRequestTimeRangeType` number, where 1 is Created and 2 Closed.
+fn range(kind: Option<&str>) -> Result<&'static str, Response> {
+    match kind.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("created" | "1") => Ok("creationDate"),
+        Some("closed" | "2") => Ok("closedDate"),
+        Some(_) => Err(unsupported(
+            "Send searchCriteria.queryTimeRangeType as created or closed.",
+        )),
+    }
+}
+
+/// A `searchCriteria.repositoryId`, which the specification types as a GUID. Another GUID
+/// spelling .NET reads, in braces or parentheses or without hyphens, isn't served; any other
+/// text is invalid.
+fn repository_guid(text: String) -> Result<String, Response> {
+    if text.parse::<Guid>().is_ok() {
+        return Ok(text);
+    }
+    let inner = ["{}", "()"]
+        .into_iter()
+        .find_map(|pair| {
+            text.strip_prefix(&pair[..1])
+                .and_then(|rest| rest.strip_suffix(&pair[1..]))
+        })
+        .unwrap_or(&text);
+    if inner.parse::<Guid>().is_ok()
+        || (inner.len() == 32 && inner.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err(unsupported(
+            "Send searchCriteria.repositoryId as a hyphenated GUID.",
+        ));
+    }
+    Err(error(
+        StatusCode::BAD_REQUEST,
+        "InvalidArgumentValueException",
+        "searchCriteria.repositoryId must be a repository GUID.",
+    ))
 }
 
 /// The pull request statuses a `searchCriteria.status` value selects. The specification types

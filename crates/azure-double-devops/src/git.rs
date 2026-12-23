@@ -9,14 +9,12 @@ use azure_double_provider::{Call, Response};
 use azure_double_state::{Precondition, PutRefused, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use time::OffsetDateTime;
-use time::format_description::well_known::{Rfc2822, Rfc3339};
 
 use crate::commits::{self, Commit, RefUpdate, ZERO};
 use crate::projects::Projects;
 use crate::protocol::{
-    decoded_query, error, input, json_response, organization_url, paging, project_not_found, query,
-    refuse_links, service_time, unsupported,
+    date, decoded_query, error, input, json_response, organization_url, paging, project_not_found,
+    query, refuse_links, service_time, unsupported,
 };
 use crate::scenarios::Scenarios;
 
@@ -460,13 +458,6 @@ fn list_pushes(repository: &Repository, call: &Call<'_>) -> Result<Value, Respon
         })
         .collect();
     Ok(json!({ "count": pushes.len(), "value": pushes }))
-}
-
-/// Parses an RFC 3339 date, or the RFC 2822 date the released Node client sends for a `Date`.
-fn date(text: &str) -> Option<OffsetDateTime> {
-    OffsetDateTime::parse(text, &Rfc3339)
-        .or_else(|_invalid| OffsetDateTime::parse(text, &Rfc2822))
-        .ok()
 }
 
 fn item(repository: &Repository, call: &Call<'_>) -> Result<Value, Response> {
