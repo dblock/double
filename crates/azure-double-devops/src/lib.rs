@@ -23,7 +23,7 @@ mod scenarios;
 
 pub use declaration::declaration;
 use projects::Projects;
-use protocol::{error, json_response, organization_url};
+use protocol::{error, json_response};
 
 /// The Azure DevOps project provider. All state belongs to this provider instance.
 #[derive(Debug)]
@@ -76,25 +76,11 @@ impl DevOps {
             "devops.policyLocations" => protocol::policy_locations(),
             "devops.pullRequest.byId" => self.scenarios.by_id(call),
             "devops.evaluations.list" => self.scenarios.evaluations(call),
-            "devops.resourceAreas" => json_response(
-                StatusCode::OK,
-                &json!({
-                    "count": 3,
-                    "value": [{
-                        "id": "79134c72-4a58-4b42-976c-04e7115f32bf",
-                        "name": "core",
-                        "locationUrl": organization_url(call),
-                    }, {
-                        "id": "4e080c62-fa21-4fbc-8fef-2a10a2b38049",
-                        "name": "git",
-                        "locationUrl": organization_url(call),
-                    }, {
-                        "id": "fb13a388-40dd-4a04-b530-013a739c72ef",
-                        "name": "policy",
-                        "locationUrl": organization_url(call),
-                    }],
-                }),
-            ),
+            "devops.resourceAreas" => {
+                let areas = protocol::resource_areas(call);
+                let count = areas.len();
+                json_response(StatusCode::OK, &json!({ "count": count, "value": areas }))
+            }
             "devops.projects.create" => self.projects.create(call),
             "devops.projects.list" => self.projects.list(call),
             "devops.projects.get" => self.projects.get(call),

@@ -10,6 +10,10 @@
     "azure-devops-node-api": "17.0.2"
   },
   "devDependencies": {
+    "azure-devops-extension-api": "5.282.0",
+    "azure-devops-extension-sdk": "4.2.0",
+    "esbuild": "0.28.1",
+    "fflate": "0.8.4",
     "playwright-core": "1.65.2",
     "yauzl": "3.4.0"
   }

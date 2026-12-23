@@ -39,6 +39,21 @@ pub(crate) fn organization_url(call: &Call<'_>) -> String {
     )
 }
 
+/// The resource areas this provider serves, each at the organization URL. The released Node
+/// client discovers them through `_apis/resourceAreas`; the portal's extension host resolves them
+/// for the SDK's location service.
+pub(crate) fn resource_areas(call: &Call<'_>) -> Vec<Value> {
+    let url = organization_url(call);
+    [
+        ("79134c72-4a58-4b42-976c-04e7115f32bf", "core"),
+        ("4e080c62-fa21-4fbc-8fef-2a10a2b38049", "git"),
+        ("fb13a388-40dd-4a04-b530-013a739c72ef", "policy"),
+    ]
+    .iter()
+    .map(|(id, name)| json!({ "id": id, "name": name, "locationUrl": url }))
+    .collect()
+}
+
 pub(crate) fn origin(call: &Call<'_>, host: Host) -> String {
     let uri: azure_double_provider::http::Uri = call
         .origins

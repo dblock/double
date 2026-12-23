@@ -13,7 +13,8 @@ use crate::evidence::{self, Evidence};
 use crate::git::Repository as GitRepository;
 use crate::projects::Projects;
 use crate::protocol::{
-    decoded_query, error, identifier, json_response, organization_url, service_time, unsupported,
+    decoded_query, error, identifier, json_response, organization_url, resource_areas,
+    service_time, unsupported,
 };
 use crate::pull_requests::{self, reviewer_index};
 
@@ -333,6 +334,7 @@ impl Scenarios {
             "pullRequest": current.value.pull_request, "threads": current.value.threads,
             "notifications": current.value.notifications,
             "organization": call.param("organization"), "baseUrl": organization_url(call),
+            "resourceAreas": resource_areas(call),
         }))
     }
 

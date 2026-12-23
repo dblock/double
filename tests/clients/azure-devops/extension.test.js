@@ -6,6 +6,9 @@ import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import gitTypes from "azure-devops-node-api/interfaces/GitInterfaces.js";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { strToU8, zipSync } from "fflate";
 import { chromium } from "playwright-core";
 import { launchBrowser } from "../../../portal/browser.mjs";
 import yauzl from "yauzl";
@@ -207,6 +210,107 @@ test("a synthetic VSIX installs, serves unchanged assets and stays organization-
   assert.deepEqual(await (await fetch(new URL("api/management/devops/extensions/contoso", portal))).json(), []);
   assert.equal((await fetch(installed.uri.replace(`/${organization}/`, "/contoso/"))).status, 404);
   assert.equal((await install(archive.toString("base64"))).status, 409);
+});
+
+// The extension bundles the released SDK and REST client packages unchanged, as a published
+// extension does, and reports what the host gave it.
+async function releasedClientVsix() {
+  const { outputFiles: [{ contents }] } = await build({
+    stdin: {
+      resolveDir: fileURLToPath(new URL(".", import.meta.url)),
+      contents: `
+import * as SDK from "azure-devops-extension-sdk";
+import { getClient } from "azure-devops-extension-api";
+import { BuildRestClient } from "azure-devops-extension-api/Build";
+import { CoreRestClient } from "azure-devops-extension-api/Core";
+import { GitRestClient } from "azure-devops-extension-api/Git";
+import { PolicyRestClient } from "azure-devops-extension-api/Policy";
+const failure = (promise) => promise.then(() => "resolved", (error) => error?.message ?? String(error));
+class PullRequestClient extends GitRestClient {
+  pullRequest(project, repositoryId, pullRequestId) {
+    return this.beginRequest({
+      apiVersion: "7.1", routeTemplate: "{project}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}",
+      routeValues: { project, repositoryId, pullRequestId },
+    });
+  }
+}
+async function report() {
+  await SDK.init();
+  const { repositoryId, pullRequestId } = SDK.getConfiguration();
+  const project = (await (await SDK.getService("ms.vss-tfs-web.tfs-page-data-service")).getProject()).id;
+  const locations = await SDK.getService("ms.vss-features.location-service");
+  const git = getClient(PullRequestClient);
+  const pullRequest = await git.pullRequest(project, repositoryId, pullRequestId);
+  return {
+    host: SDK.getHost(), organization: SDK.HostType.Organization,
+    git: await locations.getResourceAreaLocation(GitRestClient.RESOURCE_AREA_ID),
+    core: await locations.getResourceAreaLocation(CoreRestClient.RESOURCE_AREA_ID),
+    policy: await locations.getResourceAreaLocation(PolicyRestClient.RESOURCE_AREA_ID),
+    service: await locations.getServiceLocation(),
+    deployment: await failure(locations.getServiceLocation(undefined, 1)),
+    build: await failure(locations.getResourceAreaLocation(BuildRestClient.RESOURCE_AREA_ID)),
+    appToken: await failure(SDK.getAppToken()),
+    pullRequest: { id: pullRequest.pullRequestId, title: pullRequest.title, repository: pullRequest.repository.id },
+    releasedVersion: await git.getPullRequestById(pullRequestId, project).then(() => "resolved", (error) => error.status),
+  };
+}
+report().catch((error) => ({ error: error?.message ?? String(error) }))
+  .then((value) => { document.querySelector("output").value = JSON.stringify(value); });`,
+    },
+    bundle: true, format: "esm", write: false,
+  });
+  const files = {
+    "extension.vsixmanifest": `<PackageManifest><Metadata><Identity Publisher="fabrikam" Id="host-context" Version="1.0.0"/>
+<DisplayName>Host context</DisplayName></Metadata><Assets><Asset Addressable="true" Path="dist/index.html"/>
+<Asset Addressable="true" Path="dist/client.js"/></Assets></PackageManifest>`,
+    "extension.vsomanifest": JSON.stringify({
+      manifestVersion: 1, scopes: ["vso.code"], contributions: [{
+        id: "context-tab", type: "ms.vss-web.tab", targets: ["ms.vss-code-web.pr-tabs"],
+        properties: { name: "Host context", uri: "dist/index.html" },
+      }],
+    }),
+    "dist/index.html": '<output></output><script type="module" src="client.js"></script>',
+    "dist/client.js": contents,
+  };
+  return Buffer.from(zipSync(Object.fromEntries(Object.entries(files).map(([path, value]) =>
+    [path, typeof value === "string" ? strToU8(value) : value]))));
+}
+
+test("an extension built with the released SDK and REST client reaches its organization through the host", {
+  timeout: 60000,
+}, async (t) => {
+  const { portal, devOps, projectId, organization, repositoryId: localRepository, pullRequestId } =
+    await setup(t, { importFixture: true });
+  const installed = await fetch(new URL(`api/management/devops/extensions/${organization}`, portal), {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ package: { base64: (await releasedClientVsix()).toString("base64") } }),
+  });
+  assert.equal(installed.status, 200, await installed.text());
+  const browser = await launchBrowser(chromium);
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15000);
+  const failures = [];
+  page.on("pageerror", (error) => failures.push(error.message));
+  const url = new URL("devops.html", portal);
+  url.search = new URLSearchParams({ organization, projectId, repositoryId: localRepository, pullRequestId }).toString();
+  await page.goto(url.href);
+  await page.getByRole("tab", { name: "Host context", exact: true }).click();
+  const output = page.frameLocator('iframe[title="Host context"]').locator("output");
+  await output.filter({ hasText: /\S/ }).waitFor();
+  const reported = JSON.parse(await output.textContent());
+  const organizationUrl = new URL(`${organization}/`, devOps).href;
+  assert.deepEqual(reported, {
+    host: { id: organization, name: organization, type: 4, isHosted: true, serviceVersion: "7.1" },
+    organization: 4,
+    git: organizationUrl, core: organizationUrl, policy: organizationUrl, service: organizationUrl,
+    deployment: "Only the default service location of the current organization is supported.",
+    build: "Azure Double doesn't serve resource area 965220d5-5bb9-42cf-8d67-9b146df2a5a4.",
+    appToken: "Azure Double doesn't issue extension app tokens.",
+    pullRequest: { id: pullRequestId, title: fixture.pullRequest.title, repository: localRepository },
+    releasedVersion: 501,
+  });
+  assert.deepEqual(failures, []);
 });
 
 test("the genuine VSIX installs and its unchanged SDK and reviewer UI save the full workflow", {

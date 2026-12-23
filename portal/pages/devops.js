@@ -92,6 +92,7 @@ function host(frame, extension, contribution, data, { loaded, failed, showMessag
     getAccessToken() {
       return { token: extension.scopes.includes("vso.code_write") ? "azure-double-local" : "azure-double-local-read" };
     },
+    getAppToken() { throw new Error("Azure Double doesn't issue extension app tokens."); },
     notifyLoadSucceeded: loaded,
     notifyLoadFailed(why) { failed(new Error(`The extension could not load: ${String(why)}`)); },
     resize() {},
@@ -100,8 +101,13 @@ function host(frame, extension, contribution, data, { loaded, failed, showMessag
     getService(id) {
       if (id === "ms.vss-features.location-service") return {
         getResourceAreaLocation(resourceArea) {
-          if (resourceArea.toLowerCase() !== "4e080c62-fa21-4fbc-8fef-2a10a2b38049") {
-            throw new Error("Only the local Git resource area is supported.");
+          const area = data.resourceAreas.find(({ id }) => id === String(resourceArea).toLowerCase());
+          if (!area) throw new Error(`Azure Double doesn't serve resource area ${resourceArea}.`);
+          return area.locationUrl;
+        },
+        getServiceLocation(serviceInstanceType, hostType) {
+          if (serviceInstanceType != null || hostType != null) {
+            throw new Error("Only the default service location of the current organization is supported.");
           }
           return data.baseUrl;
         },
