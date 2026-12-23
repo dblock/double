@@ -95,6 +95,16 @@ struct RepositoryInput {
     ref_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<String>,
+    /// Accepted and ignored, never echoed. No published schema defines `versionType`, so
+    /// accepting `commit`, and only `commit`, is a local choice.
+    #[serde(default, rename = "versionType", skip_serializing)]
+    _version_type: Option<VersionType>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum VersionType {
+    Commit,
 }
 
 #[derive(Deserialize, Serialize)]

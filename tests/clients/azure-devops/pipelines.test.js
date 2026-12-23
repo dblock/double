@@ -120,6 +120,26 @@ test("the released client queues pipeline runs and reads their test-set results"
   assert.equal((await pipelines.getRun(project, pipelineId, first.id)).result, pipelineTypes.RunResult.Succeeded);
 });
 
+test("a run accepts and ignores the undocumented versionType commit on the self repository", { timeout: 20000 }, async (t) => {
+  const { endpoints, api, project, pipelineId } = await registered(t);
+  const pipelines = await api.getPipelinesApi();
+  const runs = new URL(`fabrikam/${project}/_apis/pipelines/${pipelineId}/runs?api-version=7.1`, endpoints.devOps).href;
+  const self = { refName: "refs/heads/feature/merge", version: "b".repeat(40) };
+
+  // The generated runPipeline types have no versionType, so the request goes through the same client's REST client.
+  const queued = await pipelines.rest.create(runs, { resources: { repositories: { self: { ...self, versionType: "commit" } } } });
+  assert.equal(queued.statusCode, 200);
+  assert.deepEqual(queued.result.resources.repositories.self, self);
+  assert.deepEqual((await pipelines.getRun(project, pipelineId, queued.result.id)).resources.repositories.self, self);
+
+  for (const versionType of [1, "branch", "Commit"]) {
+    const refused = await pipelines.rest.create(runs, { resources: { repositories: { self: { ...self, versionType } } } })
+      .catch((error) => error);
+    assert.equal(refused.statusCode, 501, JSON.stringify(versionType));
+  }
+  assert.deepEqual((await pipelines.listRuns(project, pipelineId)).map(({ id }) => id), [queued.result.id]);
+});
+
 test("the released client's runs refuse what Azure Double doesn't model and leave the runs unchanged", { timeout: 20000 }, async (t) => {
   const { endpoints, api, project, other, pipelineId } = await registered(t);
   const pipelines = await api.getPipelinesApi();
