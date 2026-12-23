@@ -629,6 +629,12 @@ impl Scenarios {
                     Err(response) => response,
                 };
             }
+            if call.route == "devops.thread.get" {
+                return match thread_index(&current.value.threads, call) {
+                    Ok(index) => json_response(StatusCode::OK, &current.value.threads[index]),
+                    Err(response) => response,
+                };
+            }
             if call.route == "devops.threads.get" {
                 return json_response(
                     StatusCode::OK,
@@ -695,8 +701,14 @@ impl Scenarios {
                 "The request body must be JSON.",
             )
         })?;
-        if call.route == "devops.threads.create" {
-            return self.thread(scenario, &input);
+        if matches!(
+            call.route,
+            "devops.threads.create"
+                | "devops.thread.update"
+                | "devops.comments.create"
+                | "devops.comment.update"
+        ) {
+            return self.threads(scenario, call, &input);
         }
         let reviewers = scenario.pull_request["reviewers"]
             .as_array_mut()
@@ -747,60 +759,169 @@ impl Scenarios {
         Ok(reviewers[index].clone())
     }
 
-    fn thread(&self, scenario: &mut Scenario, input: &Value) -> Result<Value, Response> {
-        let comment = &input["comments"][0];
-        if input.as_object().is_none_or(|fields| fields.len() != 2)
-            || input["status"] != "closed"
-            || input["comments"]
+    /// Creates or updates a thread, or adds or edits one of its comments.
+    fn threads(
+        &self,
+        scenario: &mut Scenario,
+        call: &Call<'_>,
+        input: &Value,
+    ) -> Result<Value, Response> {
+        let (now, _seconds) = service_time(&self.clock)?;
+        if call.route == "devops.threads.create" {
+            return create_thread(scenario, input, &now);
+        }
+        let index = thread_index(&scenario.threads, call)?;
+        if call.route == "devops.thread.update" {
+            if input.as_object().is_none_or(|fields| fields.len() != 1)
+                || !THREAD_STATUSES.contains(&input["status"].as_str().unwrap_or_default())
+            {
+                return Err(unsupported(
+                    "The thread update accepts only {status}, where status is active or closed.",
+                ));
+            }
+            let thread = &mut scenario.threads[index];
+            thread["status"] = input["status"].clone();
+            thread["lastUpdatedDate"] = json!(now);
+            return Ok(thread.clone());
+        }
+        if call.route == "devops.comments.create" {
+            if !text_comment(input) {
+                return Err(unsupported(
+                    "A new comment must be one text comment with parentCommentId 0.",
+                ));
+            }
+            let thread_id = scenario.threads[index]["id"].clone();
+            let comments = scenario.threads[index]["comments"]
                 .as_array()
-                .is_none_or(|comments| comments.len() != 1)
-            || comment.as_object().is_none_or(|fields| fields.len() != 3)
-            || comment["parentCommentId"] != 0
-            || comment["commentType"] != "text"
-            || comment["content"]
-                .as_str()
-                .is_none_or(|text| text.is_empty() || text.len() > 16_384)
-        {
+                .expect("stored comments");
+            if comments.len() >= MAX_THREAD_COMMENTS {
+                return Err(unsupported("A thread holds at most 500 comments."));
+            }
+            let comment = new_comment(comments.len() + 1, &input["content"], &scenario.actor, &now);
+            notify(scenario, &comment, &thread_id)?;
+            scenario.threads[index]["comments"]
+                .as_array_mut()
+                .expect("stored comments")
+                .push(comment.clone());
+            return Ok(comment);
+        }
+        if input.as_object().is_none_or(|fields| fields.len() != 1) || !valid_content(input) {
             return Err(unsupported(
-                "Thread creation supports one text comment with parentCommentId 0 in a closed thread.",
+                "The comment update accepts only {content}, with 1 to 16384 characters.",
             ));
         }
-        let (now, _seconds) = service_time(&self.clock)?;
-        let thread = json!({
-            "id": scenario.threads.len() + 1, "status": "closed", "isDeleted": false,
-            "publishedDate": now, "lastUpdatedDate": now,
-            "comments": [{
-                "id": 1, "parentCommentId": 0, "commentType": "text", "content": comment["content"],
-                "author": scenario.actor, "publishedDate": now, "lastUpdatedDate": now,
-            }],
-        });
-        let content = comment["content"].as_str().expect("content was checked");
-        let mut recipients = Vec::new();
-        for mention in content.split("@<").skip(1) {
-            let Some((id, _)) = mention.split_once('>') else {
-                return Err(unsupported("A mention must have the form @<identity-id>."));
-            };
-            if recipients.contains(&id) {
-                continue;
-            }
-            let recipient = scenario.pull_request["reviewers"]
-                .as_array()
-                .expect("reviewers are an array")
-                .iter()
-                .chain(std::iter::once(&scenario.actor))
-                .find(|identity| identity["id"] == id)
-                .ok_or_else(|| {
-                    unsupported("Mentions must identify an imported actor or reviewer.")
-                })?;
-            recipients.push(id);
-            scenario.notifications.push(json!({
-                "recipient": { "id": recipient["id"], "displayName": recipient["displayName"] },
-                "threadId": thread["id"], "commentId": 1, "createdDate": now,
-            }));
-        }
-        scenario.threads.push(thread.clone());
-        Ok(thread)
+        let comments = scenario.threads[index]["comments"]
+            .as_array_mut()
+            .expect("stored comments");
+        let comment = index_by_id(
+            comments,
+            call.param("commentId")
+                .expect("the route captures a comment"),
+            "CommentNotFound",
+            "No comment in this thread has this ID.",
+        )?;
+        comments[comment]["content"] = input["content"].clone();
+        comments[comment]["lastUpdatedDate"] = json!(now);
+        comments[comment]["lastContentUpdatedDate"] = json!(now);
+        Ok(comments[comment].clone())
     }
+}
+
+/// The thread statuses that thread creation and updates accept.
+const THREAD_STATUSES: [&str; 2] = ["active", "closed"];
+
+/// The most comments that Comments - Create allows in one thread.
+const MAX_THREAD_COMMENTS: usize = 500;
+
+fn create_thread(scenario: &mut Scenario, input: &Value, now: &str) -> Result<Value, Response> {
+    if input.as_object().is_none_or(|fields| fields.len() != 2)
+        || !THREAD_STATUSES.contains(&input["status"].as_str().unwrap_or_default())
+        || input["comments"]
+            .as_array()
+            .is_none_or(|comments| comments.len() != 1 || !text_comment(&comments[0]))
+    {
+        return Err(unsupported(
+            "Thread creation supports one text comment with parentCommentId 0 in an active or closed thread.",
+        ));
+    }
+    let comment = new_comment(1, &input["comments"][0]["content"], &scenario.actor, now);
+    let thread = json!({
+        "id": scenario.threads.len() + 1, "status": input["status"], "isDeleted": false,
+        "publishedDate": now, "lastUpdatedDate": now, "comments": [comment],
+    });
+    notify(scenario, &comment, &thread["id"])?;
+    scenario.threads.push(thread.clone());
+    Ok(thread)
+}
+
+fn text_comment(comment: &Value) -> bool {
+    comment.as_object().is_some_and(|fields| fields.len() == 3)
+        && comment["parentCommentId"] == 0
+        && comment["commentType"] == "text"
+        && valid_content(comment)
+}
+
+fn valid_content(comment: &Value) -> bool {
+    comment["content"]
+        .as_str()
+        .is_some_and(|text| !text.is_empty() && text.chars().count() <= 16_384)
+}
+
+fn new_comment(id: usize, content: &Value, author: &Value, now: &str) -> Value {
+    json!({
+        "id": id, "parentCommentId": 0, "commentType": "text", "content": content,
+        "author": author, "publishedDate": now, "lastUpdatedDate": now,
+    })
+}
+
+/// Records one notification for each distinct imported actor or reviewer that the comment
+/// mentions as `@<identity-id>`.
+fn notify(scenario: &mut Scenario, comment: &Value, thread_id: &Value) -> Result<(), Response> {
+    let content = comment["content"].as_str().expect("content was checked");
+    let mut recipients = Vec::new();
+    for mention in content.split("@<").skip(1) {
+        let Some((id, _)) = mention.split_once('>') else {
+            return Err(unsupported("A mention must have the form @<identity-id>."));
+        };
+        if recipients.contains(&id) {
+            continue;
+        }
+        let recipient = scenario.pull_request["reviewers"]
+            .as_array()
+            .expect("reviewers are an array")
+            .iter()
+            .chain(std::iter::once(&scenario.actor))
+            .find(|identity| identity["id"] == id)
+            .ok_or_else(|| unsupported("Mentions must identify an imported actor or reviewer."))?;
+        recipients.push(id);
+        scenario.notifications.push(json!({
+            "recipient": { "id": recipient["id"], "displayName": recipient["displayName"] },
+            "threadId": thread_id, "commentId": comment["id"], "createdDate": comment["publishedDate"],
+        }));
+    }
+    Ok(())
+}
+
+fn thread_index(threads: &[Value], call: &Call<'_>) -> Result<usize, Response> {
+    let id = call.param("threadId").expect("the route captures a thread");
+    index_by_id(
+        threads,
+        id,
+        "ThreadNotFound",
+        "No thread on this pull request has this ID.",
+    )
+}
+
+/// Finds the item whose numeric `id` matches the path parameter, or returns `404` with `code`.
+fn index_by_id(items: &[Value], id: &str, code: &str, message: &str) -> Result<usize, Response> {
+    items
+        .iter()
+        .position(|item| {
+            item["id"]
+                .as_u64()
+                .is_some_and(|stored| stored.to_string() == id)
+        })
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, code, message))
 }
 
 /// Why `add` refuses a fixture.

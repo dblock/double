@@ -189,18 +189,7 @@ impl DevOps {
                 Err(response) if !self.scenarios.holds_repository(call) => response,
                 _ => self.scenarios.list(call),
             },
-            "devops.pullRequest.get"
-            | "devops.statuses.list"
-            | "devops.iterations.list"
-            | "devops.threads.get"
-            | "devops.threads.create"
-            | "devops.reviewers.reset"
-            | "devops.reviewer.flag"
-            | "devops.reviewers.list"
-            | "devops.reviewers.create"
-            | "devops.reviewer.get"
-            | "devops.reviewer.put"
-            | "devops.reviewer.delete" => self.scenarios.handle(call),
+            route if PULL_REQUEST_ROUTES.contains(&route) => self.scenarios.handle(call),
             _ => error(
                 StatusCode::NOT_IMPLEMENTED,
                 "UnsupportedOperation",
@@ -209,6 +198,26 @@ impl DevOps {
         }
     }
 }
+
+/// The routes that read or change one stored pull request.
+const PULL_REQUEST_ROUTES: [&str; 16] = [
+    "devops.pullRequest.get",
+    "devops.statuses.list",
+    "devops.iterations.list",
+    "devops.threads.get",
+    "devops.threads.create",
+    "devops.thread.get",
+    "devops.thread.update",
+    "devops.comments.create",
+    "devops.comment.update",
+    "devops.reviewers.reset",
+    "devops.reviewer.flag",
+    "devops.reviewers.list",
+    "devops.reviewers.create",
+    "devops.reviewer.get",
+    "devops.reviewer.put",
+    "devops.reviewer.delete",
+];
 
 impl Provider for DevOps {
     fn routes(&self) -> Vec<Route> {
@@ -278,6 +287,10 @@ impl Provider for DevOps {
                 "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/threads"),
             ("devops.threads.create", Method::POST,
                 "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/threads"),
+            ("devops.thread.get", Method::GET, "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/threads/{threadId}"),
+            ("devops.thread.update", Method::PATCH, "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/threads/{threadId}"),
+            ("devops.comments.create", Method::POST, "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/threads/{threadId}/comments"),
+            ("devops.comment.update", Method::PATCH, "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/threads/{threadId}/comments/{commentId}"),
             ("devops.reviewers.reset", Method::PATCH,
                 "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/reviewers"),
             ("devops.reviewer.flag", Method::PATCH,

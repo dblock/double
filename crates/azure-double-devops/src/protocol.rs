@@ -296,6 +296,12 @@ pub(crate) fn git_locations() -> Response {
             "{project}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/{resource}/{threadId}",
             1,
         ),
+        (
+            "965a3ec7-5ed8-455a-bdcb-835a5ea7fe7b",
+            "comments",
+            "{project}/_apis/git/repositories/{repositoryId}/pullRequests/{pullRequestId}/threads/{threadId}/{resource}/{commentId}",
+            1,
+        ),
     ];
     let values: Vec<_> = resources.into_iter().map(|(id, name, template, version)| json!({
         "id": id, "area": "git", "resourceName": name, "routeTemplate": template,

@@ -140,6 +140,96 @@ test("reviewer writes are stateful, scoped and reject invalid batches without pa
   assert.deepEqual(await git.getPullRequest(repositoryId, 42, projectId), after, "other fixtures never overwrite the changed PR");
 });
 
+async function moveClock(portal, to) {
+  const clockUrl = new URL("api/management/time", portal);
+  const clock = await fetch(clockUrl);
+  const moved = await fetch(clockUrl, {
+    method: "PUT", headers: { "content-type": "application/json", "if-match": clock.headers.get("etag") },
+    body: JSON.stringify({ instant: to }),
+  });
+  assert.equal(moved.status, 200, await moved.text());
+}
+
+test("the released client edits an imported pull request's threads and comments", { timeout: 30000 }, async (t) => {
+  const { request, portal, projectId, git, root } = await setup(t, { importFixture: true });
+  const { Active, Closed } = gitTypes.CommentThreadStatus;
+  const later = "2030-01-03T04:05:06.000Z";
+  const created = await git.createThread({
+    comments: [{ parentCommentId: 0, commentType: "text", content: "Please check the release notes." }],
+    status: "active",
+  }, repositoryId, 42, projectId);
+  assert.equal(created.status, Active);
+  await moveClock(portal, later);
+  const closed = await git.updateThread({ status: "closed" }, repositoryId, 42, created.id, projectId);
+  assert.equal(closed.status, Closed);
+  assert.equal(closed.publishedDate.toISOString(), new Date(instant).toISOString());
+  assert.equal(closed.lastUpdatedDate.toISOString(), later);
+  const reopened = await git.updateThread({ status: "active" }, repositoryId, 42, created.id, projectId);
+  assert.equal(reopened.status, Active);
+  const reply = await git.createComment({
+    parentCommentId: 0, commentType: "text", content: `@<${reviewerIds[1]}> The notes are updated.`,
+  }, repositoryId, 42, created.id, projectId);
+  assert.equal(reply.id, 2);
+  assert.equal(reply.author.id, fixture.actor.id);
+  assert.equal(reply.publishedDate.toISOString(), later);
+  assert.equal(reply.lastContentUpdatedDate, undefined, "a new comment has no content edit");
+  const edited = await git.updateComment({ content: "The release notes are updated." }, repositoryId, 42, created.id, 1, projectId);
+  assert.equal(edited.content, "The release notes are updated.");
+  assert.equal(edited.publishedDate.toISOString(), new Date(instant).toISOString());
+  assert.equal(edited.lastUpdatedDate.toISOString(), later);
+  assert.equal(new Date(edited.lastContentUpdatedDate).toISOString(), later);
+  const read = await git.getPullRequestThread(repositoryId, 42, created.id, projectId);
+  assert.equal(read.status, Active);
+  assert.deepEqual(read.comments.map(({ id, content }) => [id, content]), [
+    [1, "The release notes are updated."], [2, `@<${reviewerIds[1]}> The notes are updated.`],
+  ]);
+  assert.deepEqual(await git.getThreads(repositoryId, 42, projectId), [read]);
+  const context = await (await fetch(new URL(`api/devops/context/fabrikam/${projectId}/${repositoryId}/42`, portal))).json();
+  assert.deepEqual(context.notifications.map(({ recipient, threadId, commentId }) => [recipient.id, threadId, commentId]), [
+    [reviewerIds[1], 1, 2],
+  ]);
+  for (const [suffix, method, body, code] of [
+    ["/threads/9", "PATCH", { status: "closed" }, "ThreadNotFound"],
+    ["/threads/9", "GET", undefined, "ThreadNotFound"],
+    ["/threads/9/comments", "POST", { parentCommentId: 0, commentType: "text", content: "Hello." }, "ThreadNotFound"],
+    ["/threads/1/comments/9", "PATCH", { content: "Hello." }, "CommentNotFound"],
+  ]) {
+    const response = await request(suffix, method, body);
+    assert.equal(response.status, 404, `${method} ${suffix}`);
+    assert.equal((await response.json()).typeKey, code);
+  }
+  for (const [suffix, method, body] of [
+    ["/threads/1", "PATCH", { status: "fixed" }],
+    ["/threads/1", "PATCH", { status: "closed", comments: [] }],
+    ["/threads/1/comments", "POST", { parentCommentId: 1, commentType: "text", content: "Hello." }],
+    ["/threads/1/comments/1", "PATCH", { content: "" }],
+  ]) {
+    assert.equal((await request(suffix, method, body)).status, 501, `${method} ${suffix}`);
+  }
+  for (const query of ["$iteration=1", "$baseIteration=1"]) {
+    assert.equal((await request("/threads/1", "GET", undefined, `api-version=7.1&${query}`)).status, 501, query);
+  }
+  assert.deepEqual(await git.getPullRequestThread(repositoryId, 42, created.id, projectId), read, "refused edits change nothing");
+  const completed = structuredClone(fixture);
+  completed.pullRequest.pullRequestId = 43;
+  completed.pullRequest.status = "completed";
+  await seed(portal, "fabrikam", projectId, completed);
+  const inactive = await fetch(`${root.href.replace(/42$/, "43")}/threads/1?api-version=7.1`, {
+    method: "PATCH", headers: { authorization, "content-type": "application/json" }, body: JSON.stringify({ status: "closed" }),
+  });
+  assert.equal(inactive.status, 409);
+  const comment = { parentCommentId: 0, commentType: "text", content: "Noted." };
+  for (let id = 3; id <= 500; id += 1) {
+    assert.equal((await request("/threads/1/comments", "POST", comment)).status, 200, `comment ${id}`);
+  }
+  assert.equal((await request("/threads/1/comments", "POST", comment)).status, 501, "a thread holds at most 500 comments");
+  assert.equal((await git.getPullRequestThread(repositoryId, 42, created.id, projectId)).comments.length, 500);
+  for (const [length, status] of [[16384, 200], [16385, 501]]) {
+    const response = await request("/threads/1/comments/1", "PATCH", { content: "é".repeat(length) });
+    assert.equal(response.status, status, `content of ${length} two-byte characters`);
+  }
+});
+
 test("scenario show and import round-trip a reviewer assigned by the released SDK", { timeout: 30000 }, async (t) => {
   const { portal, projectId, core, git } = await setup(t, { importFixture: true });
   const named = { id: reviewerIds[0], displayName: "Avery Green", uniqueName: "avery@example.test" };
