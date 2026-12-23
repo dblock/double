@@ -4,6 +4,7 @@ The opt-in [Azure DevOps](https://learn.microsoft.com/en-us/azure/devops/user-gu
 
 - [Start the listener and create a project](projects.md) with the released Node client.
 - [Create a repository and pull request](git.md) with the Git REST client.
+- [Clone and fetch a repository](git.md#clone-and-fetch-over-https) with Git.
 - [Import or export a pull request fixture](fixtures.md) to set up a review without creating Git history, or to [seed pull request evidence](fixtures.md#seed-pull-request-evidence) such as iterations, statuses, and policy evaluations.
 - [Install and run Request Review](extensions.md) in the portal.
 - [Queue and complete pipeline runs](pipelines.md) and tag their builds with the Pipelines and Build REST clients.

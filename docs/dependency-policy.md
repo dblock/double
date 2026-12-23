@@ -13,7 +13,7 @@ Every crate that Azure Double builds on becomes part of what its users run. The 
 
 The advisory check reads the database already on disk and never downloads it. The task prints the commit of the database it read, so each run records which advisories it checked. cargo-deny rejects a database downloaded more than 90 days ago.
 
-The DevOps experiment reads local VSIX archives with `zip`. Its DEFLATE backend, `zlib-rs`, also uses the existing Zlib allowance.
+The DevOps experiment reads local VSIX archives with `zip`. Its DEFLATE backend, `zlib-rs`, also uses the existing Zlib allowance. Its Git transport compresses pack objects with `flate2`, which `zip` and `xtask` already use.
 
 ## Allowed duplicate versions
 

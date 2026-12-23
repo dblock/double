@@ -9,6 +9,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+pub(crate) const LOCAL_MARKER: &str = "azure-double-local";
+
 pub(crate) fn error(status: StatusCode, code: &str, message: &str) -> Response {
     json_response(status, &json!({ "message": message, "typeKey": code }))
 }
@@ -75,14 +77,9 @@ fn decoded_name(name: &str) -> std::borrow::Cow<'_, str> {
 
 /// Accepts the fictional marker as a bearer token or as the Basic password.
 pub(crate) fn authorize(call: &Call<'_>) -> Result<(), Response> {
-    let authorization = call
-        .request
-        .headers()
-        .get("authorization")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    if authorization == "Bearer azure-double-local"
-        || basic_marker(authorization, "azure-double-local")
+    let authorization = authorization(call);
+    if authorization.strip_prefix("Bearer ") == Some(LOCAL_MARKER)
+        || basic_marker(authorization, LOCAL_MARKER)
     {
         return Ok(());
     }
@@ -91,6 +88,14 @@ pub(crate) fn authorize(call: &Call<'_>) -> Result<(), Response> {
         "LocalMarkerRequired",
         "Send the fictional marker 'azure-double-local' as a bearer token or as the Basic password, never real credentials.",
     ))
+}
+
+pub(crate) fn authorization<'a>(call: &'a Call<'_>) -> &'a str {
+    call.request
+        .headers()
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
 }
 
 /// Whether an `Authorization` header sends the fictional marker with Basic authentication. The

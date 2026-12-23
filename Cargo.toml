@@ -16,6 +16,7 @@ aws-lc-rs = { version = "1.19.0", default-features = false, features = ["non-fip
 base64 = "0.23.1"
 boon = "0.6.1"
 diffy = "0.5.2"
+flate2 = "1.1.11"
 pem = { version = "4.0.0", default-features = false, features = ["std"] }
 percent-encoding = "2.3.2"
 pulldown-cmark = { version = "0.13.6", default-features = false }

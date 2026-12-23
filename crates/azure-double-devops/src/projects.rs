@@ -48,16 +48,18 @@ impl Projects {
         if org.projects.contains_key(segment) {
             return None;
         }
-        let name = percent_encoding::percent_decode_str(segment)
-            .decode_utf8()
-            .ok()?;
-        let (id, _) = org
-            .projects
-            .iter()
-            .find(|(_, project)| project["name"] == name.as_ref())?;
         let mut params = call.params.to_vec();
-        params[index].1.clone_from(id);
+        params[index].1 = org.id_by_name(segment)?;
         Some(params)
+    }
+
+    pub(crate) fn id_by_name(&self, organization: &str, segment: &str) -> Option<String> {
+        let current = self.store.get(KEY)?;
+        current
+            .value
+            .organizations
+            .get(organization)?
+            .id_by_name(segment)
     }
 
     pub(crate) fn metadata(&self, organization: &str, id: &str) -> Option<Value> {
@@ -221,6 +223,18 @@ impl Projects {
             .organizations
             .get(call.param("organization")?)?;
         entries(org).get(call.param(parameter)?).cloned()
+    }
+}
+
+impl Organization {
+    fn id_by_name(&self, segment: &str) -> Option<String> {
+        let name = percent_encoding::percent_decode_str(segment)
+            .decode_utf8()
+            .ok()?;
+        self.projects
+            .iter()
+            .find(|(_, project)| project["name"] == name.as_ref())
+            .map(|(id, _)| id.clone())
     }
 }
 

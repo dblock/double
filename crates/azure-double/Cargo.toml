@@ -78,6 +78,11 @@ path = "tests/main.rs"
 name = "devops_node"
 required-features = ["engine"]
 
+[[example]]
+name = "devops_git_smart_http"
+path = "../../tests/acceptance/azure-devops/git_smart_http.rs"
+required-features = ["engine"]
+
 [[test]]
 name = "certificate_env_curl"
 required-features = ["engine"]

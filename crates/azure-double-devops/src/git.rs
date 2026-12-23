@@ -96,13 +96,30 @@ impl Git {
     /// The ID of the repository named `name` in the call's project, compared without ASCII case,
     /// as repository names are unique that way.
     pub(crate) fn id_by_name(&self, call: &Call<'_>, name: &str) -> Option<String> {
+        let organization = call.param("organization")?;
+        let project = call.param("projectId")?;
+        self.by_name(organization, project, name).map(|repository| {
+            repository.metadata["id"]
+                .as_str()
+                .expect("repository ID")
+                .to_owned()
+        })
+    }
+
+    /// The repository named `name` in the project with ID `project`, compared without ASCII case.
+    pub(crate) fn by_name(
+        &self,
+        organization: &str,
+        project: &str,
+        name: &str,
+    ) -> Option<Arc<Repository>> {
         self.store.snapshot().iter().find_map(|(_key, item)| {
-            let metadata = &item.value.metadata;
-            (in_scope(&item.value, call)
-                && metadata["name"]
+            (item.value.organization == organization
+                && item.value.metadata["project"]["id"] == project
+                && item.value.metadata["name"]
                     .as_str()
                     .is_some_and(|stored| stored.eq_ignore_ascii_case(name)))
-            .then(|| metadata["id"].as_str().expect("repository ID").to_owned())
+            .then(|| Arc::clone(&item.value))
         })
     }
 
@@ -605,6 +622,34 @@ pub(crate) fn ancestor(repository: &Repository, old: &str, new: &str) -> bool {
 /// The commit `id` and its ancestors through every parent.
 pub(crate) fn ancestors<'a>(repository: &'a Repository, id: &'a str) -> BTreeSet<&'a str> {
     walk(repository, id, None)
+}
+
+/// The stored commits in `tips` and their ancestors through every parent, without entering the
+/// commits in `stop`.
+pub(crate) fn reach<'a>(
+    repository: &'a Repository,
+    tips: impl IntoIterator<Item = &'a str>,
+    stop: &BTreeSet<&str>,
+) -> BTreeSet<&'a str> {
+    let mut seen = BTreeSet::new();
+    let mut pending: Vec<&str> = tips.into_iter().collect();
+    while let Some(id) = pending.pop() {
+        if stop.contains(id) {
+            continue;
+        }
+        if let Some((id, commit)) = repository.commits.get_key_value(id)
+            && seen.insert(id.as_str())
+        {
+            pending.extend(
+                commit.metadata["parents"]
+                    .as_array()
+                    .expect("a commit has parents")
+                    .iter()
+                    .map(|parent| parent.as_str().expect("a parent is an ID")),
+            );
+        }
+    }
+    seen
 }
 
 /// The commits reachable from `id` through every parent, stopping once `until` is reached.

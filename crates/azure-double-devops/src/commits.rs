@@ -21,6 +21,7 @@ pub(crate) const ZERO: &str = "0000000000000000000000000000000000000000";
 pub(crate) struct Commit {
     pub(crate) metadata: Value,
     pub(crate) files: Arc<BTreeMap<String, Arc<str>>>,
+    pub(crate) body: Arc<[u8]>,
 }
 
 #[derive(Deserialize)]
@@ -210,7 +211,7 @@ impl Draft<'_> {
                 "A local commit snapshot supports at most 1024 files and 16 MiB of text.",
             ));
         }
-        let tree = tree_id(&files, "/");
+        let tree = visit_tree(&files, "/", &mut |_, _| {});
         let mut body = format!("tree {tree}\n");
         for id in &self.parents {
             writeln!(body, "parent {id}").expect("writing to a String cannot fail");
@@ -234,6 +235,7 @@ impl Draft<'_> {
                 "committer": identity(&self.committer), "changeCounts": self.counts,
             }),
             files: Arc::new(files),
+            body: Arc::from(body.into_bytes()),
         })
     }
 }
@@ -347,7 +349,11 @@ pub(crate) fn hash(kind: &str, bytes: &[u8]) -> String {
     result
 }
 
-fn tree_id(files: &BTreeMap<String, Arc<str>>, prefix: &str) -> String {
+pub(crate) fn visit_tree(
+    files: &BTreeMap<String, Arc<str>>,
+    prefix: &str,
+    visit: &mut impl FnMut(&str, Vec<u8>),
+) -> String {
     let mut entries = BTreeMap::new();
     for (path, content) in files {
         let Some(relative) = path.strip_prefix(prefix) else {
@@ -356,7 +362,7 @@ fn tree_id(files: &BTreeMap<String, Arc<str>>, prefix: &str) -> String {
         if let Some((directory, _rest)) = relative.split_once('/') {
             let key = format!("{directory}/");
             entries.entry(key).or_insert_with(|| {
-                let id = tree_id(files, &format!("{prefix}{directory}/"));
+                let id = visit_tree(files, &format!("{prefix}{directory}/"), visit);
                 ("40000", id)
             });
         } else {
@@ -376,7 +382,9 @@ fn tree_id(files: &BTreeMap<String, Arc<str>>, prefix: &str) -> String {
             );
         }
     }
-    hash("tree", &bytes)
+    let id = hash("tree", &bytes);
+    visit(&id, bytes);
+    id
 }
 
 pub(crate) fn branch(name: &str) -> bool {

@@ -69,7 +69,7 @@ The source is [reports](../../../crates/azure-double-devops/src/agent/reports.rs
 
 ## Git and review
 
-Paths are relative to `/{organization}/{project}/_apis/git`. The [Git task](git.md) describes project addressing and the SDK sequence. Other Git operations, filters, transports, and request shapes are outside this subset.
+Paths are relative to `/{organization}/{project}/_apis/git`. The [Git task](git.md) describes project addressing and the SDK sequence. For the separate Git transport, see [Clone and fetch over HTTPS](git.md#clone-and-fetch-over-https).
 
 The [Git suite](../../../tests/clients/azure-devops/git.test.js) checks exact project names for repository creation and listing, push creation, branch ref updates, and writing one reviewer vote. It also checks that repository and reviewer reads by name return no result for the other fictional organization's fixture. Successful reads of one repository, one reviewer, and a commit use project IDs. Other rows have ID-only coverage where a project is supplied; their name variants are unverified. These checks do not compare with the live service.
 

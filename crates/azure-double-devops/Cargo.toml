@@ -17,6 +17,7 @@ azure-double-ambient = { version = "0.1.0", path = "../azure-double-ambient" }
 azure-double-provider = { version = "0.1.0", path = "../azure-double-provider" }
 azure-double-state = { version = "0.1.0", path = "../azure-double-state" }
 diffy = { workspace = true }
+flate2 = { workspace = true }
 percent-encoding = { workspace = true }
 ring = { workspace = true }
 roxmltree = { workspace = true }
