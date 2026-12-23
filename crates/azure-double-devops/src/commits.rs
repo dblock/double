@@ -101,8 +101,11 @@ pub(crate) fn push(
     let previous = repository
         .refs
         .get(&update.name)
-        .map_or(ZERO, String::as_str);
-    if previous != update.old_object_id {
+        .map_or(ZERO, String::as_str)
+        .to_owned();
+    // A push to a branch that doesn't exist yet may name the commit it starts from.
+    let starts = previous == ZERO && repository.commits.contains_key(&update.old_object_id);
+    if previous != update.old_object_id && !starts {
         return Err(error(
             StatusCode::CONFLICT,
             "StaleOldObjectId",
@@ -110,7 +113,7 @@ pub(crate) fn push(
         ));
     }
     let (date, seconds) = service_time(clock)?;
-    let mut parent = (previous != ZERO).then(|| previous.to_owned());
+    let mut parent = (update.old_object_id != ZERO).then(|| update.old_object_id.clone());
     let mut commits = Vec::new();
     for input in &input.commits {
         let parents = parents(repository, parent.as_deref(), input.parents.as_deref())?;
@@ -132,9 +135,7 @@ pub(crate) fn push(
     }
     let id = parent.expect("a push has at least one commit");
     repository.refs.insert(update.name.clone(), id.clone());
-    let updates = vec![
-        json!({ "name": update.name, "oldObjectId": update.old_object_id, "newObjectId": id }),
-    ];
+    let updates = vec![json!({ "name": update.name, "oldObjectId": previous, "newObjectId": id })];
     Ok(record(repository, &date, &commits, &updates))
 }
 
@@ -163,7 +164,8 @@ pub(crate) fn record(
 }
 
 /// The parents of a pushed commit: the branch head or the push's previous commit, followed by the
-/// other existing commits that `parents` names.
+/// other existing commits that `parents` names. The first commit of a push that creates a branch
+/// with an all-zero `oldObjectId` has no such commit, so every parent it names is an existing commit.
 fn parents(
     repository: &Repository,
     previous: Option<&str>,
@@ -172,12 +174,16 @@ fn parents(
     let Some(requested) = requested else {
         return Ok(previous.map(str::to_owned).into_iter().collect());
     };
-    if requested.first().map(String::as_str) != previous {
+    if previous.is_some() && requested.first().map(String::as_str) != previous {
         return Err(unsupported(
             "A pushed commit's first parent must be the ref update's oldObjectId, or the commit before it in the push.",
         ));
     }
-    for (index, id) in requested.iter().enumerate().skip(1) {
+    for (index, id) in requested
+        .iter()
+        .enumerate()
+        .skip(usize::from(previous.is_some()))
+    {
         if !object_id(id) || requested[..index].contains(id) {
             return Err(invalid(
                 "Commit parents must be distinct 40-digit lowercase hexadecimal commit IDs.",

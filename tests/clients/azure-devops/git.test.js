@@ -719,7 +719,6 @@ test("a pushed commit whose first parent isn't the branch head, or whose parents
   for (const parents of [[base, target], [target.toUpperCase(), base], [], ["f".repeat(40)]]) {
     await assert.rejects(attempt(target, parents), { statusCode: 501, message: firstParent });
   }
-  await assert.rejects(attempt(zero, [base], "refs/heads/merged"), { statusCode: 501, message: firstParent });
   await assert.rejects(attempt(target, [target, "f".repeat(40)]),
     { statusCode: 400, message: "Each commit parent must name a commit in the repository." });
   for (const parents of [[target, base, base], [target, target], [target, base.toUpperCase()]]) {
@@ -729,6 +728,70 @@ test("a pushed commit whose first parent isn't the branch head, or whose parents
   assert.deepEqual(await git.getRefs(id, project), before);
   const root = await attempt(zero, [], "refs/heads/root");
   assert.deepEqual(root.commits[0].parents, []);
+});
+
+// Pushes - Create: the published sample that saves a change in a new branch names its base commit in oldObjectId, and
+// its response reports an all-zero oldObjectId and that commit as the parent.
+test("the released client creates a branch from the existing commit its oldObjectId names", { timeout: 30000 }, async (t) => {
+  const { git, id, project } = await setup(t);
+  const { commit: base } = await history(git, id, project);
+  const target = (await git.createPush(push(main, base, "Main change", "/main.txt", "Main\n"), id, project)).commits[0].commitId;
+  const branch = "refs/heads/myfirstbranch";
+  const before = await git.getRefs(id, project);
+  await assert.rejects(git.createPush(push(branch, "f".repeat(40), "Edit", "/README.md", "Edited\n", 2), id, project),
+    { statusCode: 409, message: "The branch changed; read its current object ID before pushing." });
+  assert.deepEqual(await git.getRefs(id, project), before);
+
+  const input = push(branch, target, "Updating active tasks, but saving in a new branch.", "/README.md", "Edited\n", 2);
+  input.commits.push({ comment: "Second", changes: [{ changeType: 1, item: { path: "/second.txt" }, newContent: { content: "Second\n", contentType: 0 } }] });
+  const created = await git.createPush(input, id, project);
+  const files = { "README.md": "Edited\n", "main.txt": "Main\n" };
+  const firstId = commitHash(tree(files), [target], "Updating active tasks, but saving in a new branch.");
+  const secondId = commitHash(tree({ ...files, "second.txt": "Second\n" }), [firstId], "Second");
+  assert.deepEqual(created.commits.map(({ commitId, parents }) => [commitId, parents]), [[firstId, [target]], [secondId, [firstId]]]);
+  assert.deepEqual([created.refUpdates[0].oldObjectId, created.refUpdates[0].newObjectId], [zero, secondId]);
+  assert.deepEqual((await git.getCommit(firstId, id, project)).changeCounts, { Add: 0, Edit: 1, Delete: 0 });
+  assert.equal((await item(git, id, project, secondId, "/main.txt")).content, "Main\n");
+  assert.equal((await git.getRefs(id, project, "heads/myfirstbranch"))[0].objectId, secondId);
+  assert.equal((await git.getRefs(id, project, "heads/main"))[0].objectId, target);
+  // Once the branch exists, oldObjectId must name its head again.
+  await assert.rejects(git.createPush(push(branch, target, "Stale", "/stale.txt", "Stale\n"), id, project), { statusCode: 409 });
+});
+
+// Pushes - Create: GitCommitRef.parents names the parents of a new branch's first commit, which has no branch head.
+test("the released client creates a branch whose first commit names existing commits as parents", { timeout: 30000 }, async (t) => {
+  const { git, id, project } = await setup(t);
+  const { commit: base } = await history(git, id, project);
+  const target = (await git.createPush(push(main, base, "Main change", "/main.txt", "Main\n"), id, project)).commits[0].commitId;
+  const create = (branch, parents) => {
+    const input = push(branch, zero, "Start", "/start.txt", "Start\n");
+    input.commits[0].parents = parents;
+    return git.createPush(input, id, project);
+  };
+  const before = await git.getRefs(id, project);
+  await assert.rejects(create("refs/heads/unknown", ["f".repeat(40)]),
+    { statusCode: 400, message: "Each commit parent must name a commit in the repository." });
+  for (const parents of [[base, base], [base.toUpperCase()]]) {
+    await assert.rejects(create("refs/heads/invalid", parents),
+      { statusCode: 400, message: "Commit parents must be distinct 40-digit lowercase hexadecimal commit IDs." });
+  }
+  assert.deepEqual(await git.getRefs(id, project), before);
+
+  const started = await create("refs/heads/from-base", [base]);
+  const startId = commitHash(tree({ "README.md": "Initial content\n", "start.txt": "Start\n" }), [base], "Start");
+  assert.deepEqual([started.commits[0].commitId, started.commits[0].parents], [startId, [base]]);
+  assert.deepEqual([started.refUpdates[0].oldObjectId, started.refUpdates[0].newObjectId], [zero, startId]);
+  const stored = await git.getCommit(startId, id, project);
+  assert.deepEqual([stored.parents, stored.changeCounts], [[base], { Add: 1, Edit: 0, Delete: 0 }]);
+  assert.equal((await item(git, id, project, startId, "/README.md")).content, "Initial content\n");
+  assert.equal((await git.getRefs(id, project, "heads/from-base"))[0].objectId, startId);
+
+  const merged = await create("refs/heads/from-merge", [target, startId]);
+  const mergeId = commitHash(tree({ "README.md": "Initial content\n", "main.txt": "Main\n", "start.txt": "Start\n" }), [target, startId], "Start");
+  assert.deepEqual([merged.commits[0].commitId, merged.commits[0].parents], [mergeId, [target, startId]]);
+  // The new branch contains both parents, so main fast-forwards to it.
+  const [ahead] = await git.updateRefs([{ name: main, oldObjectId: target, newObjectId: mergeId }], id, project);
+  assert.equal(ahead.success, true);
 });
 
 // Pull Request Iterations - List and Get: GitPullRequestIteration says iterations "are created as a result of creating
