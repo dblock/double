@@ -1,13 +1,15 @@
-//! Seeded pull request evidence: iterations, statuses, and policy evaluations.
+//! Pull request evidence: seeded iterations and policy evaluations, and seeded or posted statuses.
 //!
 //! The shapes follow `GitPullRequestIteration`, `GitPullRequestStatus`, and
 //! `PolicyEvaluationRecord` in the published Azure DevOps REST specification.
 
-use azure_double_provider::ManagementError;
+use azure_double_provider::http::StatusCode;
+use azure_double_provider::{ManagementError, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::protocol::identifier;
+use crate::commits::invalid;
+use crate::protocol::{error, identifier, unsupported};
 
 /// `GitStatusState` in the published Git specification.
 const STATUS_STATES: &[&str] = &[
@@ -44,7 +46,8 @@ struct Commit {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Status {
-    iteration_id: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    iteration_id: Option<u32>,
     state: String,
     context: Context,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -55,6 +58,65 @@ pub(crate) struct Status {
     created_by: Option<Identity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     creation_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updated_date: Option<String>,
+}
+
+impl Status {
+    /// Why the status can't be stored on a pull request with the iterations `ids`, if it can't.
+    fn refusal(&self, ids: &[u32]) -> Option<String> {
+        if self
+            .iteration_id
+            .is_some_and(|iteration| !ids.contains(&iteration))
+            || !STATUS_STATES.contains(&self.state.as_str())
+            || self.context.name.is_empty()
+        {
+            return Some(format!(
+                "Each status needs a context name, a state of {}, and, when it has an iterationId, the ID of a seeded iteration.",
+                STATUS_STATES.join(", ")
+            ));
+        }
+        let not_rfc3339 = |date: &Option<String>| {
+            date.as_deref().is_some_and(|date| {
+                time::OffsetDateTime::parse(date, &time::format_description::well_known::Rfc3339)
+                    .is_err()
+            })
+        };
+        (self
+            .target_url
+            .as_deref()
+            .is_some_and(|url| !url.starts_with("https://") && !url.starts_with("http://"))
+            || self
+                .created_by
+                .as_ref()
+                .is_some_and(|identity| !identity.is_named())
+            || not_rfc3339(&self.creation_date)
+            || not_rfc3339(&self.updated_date))
+        .then(|| {
+            "A status targetUrl must be an absolute http or https URL, its createdBy a named identity, and its creationDate and updatedDate RFC 3339 times.".to_owned()
+        })
+    }
+}
+
+/// The `NewStatus` fields, in the camel case a client sends.
+const NEW_STATUS_FIELDS: &[&str] = &[
+    "state",
+    "context",
+    "iterationId",
+    "description",
+    "targetUrl",
+];
+
+/// The fields a client posts to create a status. The released client sends `state` as the
+/// `GitStatusState` number, which counts the states in `STATUS_STATES` order from 0.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NewStatus {
+    state: Value,
+    context: Context,
+    iteration_id: Option<u32>,
+    description: Option<String>,
+    target_url: Option<String>,
 }
 
 /// `IdentityRef` in the published specification, with the fields a fixture names.
@@ -152,36 +214,8 @@ impl Evidence {
             }
             ids.push(iteration.id);
         }
-        if statuses.iter().any(|status| {
-            !ids.contains(&status.iteration_id)
-                || !STATUS_STATES.contains(&status.state.as_str())
-                || status.context.name.is_empty()
-        }) {
-            return Err(ManagementError::invalid_input(format!(
-                "Each status needs a seeded iterationId, a context name, and a state of {}.",
-                STATUS_STATES.join(", ")
-            )));
-        }
-        if statuses.iter().any(|status| {
-            status
-                .target_url
-                .as_deref()
-                .is_some_and(|url| !url.starts_with("https://") && !url.starts_with("http://"))
-                || status
-                    .created_by
-                    .as_ref()
-                    .is_some_and(|identity| !identity.is_named())
-                || status.creation_date.as_deref().is_some_and(|date| {
-                    time::OffsetDateTime::parse(
-                        date,
-                        &time::format_description::well_known::Rfc3339,
-                    )
-                    .is_err()
-                })
-        }) {
-            return Err(ManagementError::invalid_input(
-                "A status targetUrl must be an absolute http or https URL, its createdBy a named identity, and its creationDate an RFC 3339 time.",
-            ));
+        if let Some(refusal) = statuses.iter().find_map(|status| status.refusal(&ids)) {
+            return Err(ManagementError::invalid_input(refusal));
         }
         let mut evaluation_ids: Vec<&str> = Vec::new();
         for evaluation in evaluations {
@@ -251,6 +285,108 @@ impl Evidence {
             "statuses": without(&self.statuses, "id"),
             "policyEvaluations": without(&self.evaluations, "artifactId"),
         }))
+    }
+
+    /// Appends the status a client posts, numbered one more than the highest status ID the pull
+    /// request holds, and returns it.
+    pub(crate) fn add_status(
+        &mut self,
+        input: Value,
+        created_by: Identity,
+        now: &str,
+    ) -> Result<Value, Response> {
+        let unknown = |value: &Value, known: &[&str]| {
+            value
+                .as_object()
+                .is_some_and(|fields| fields.keys().any(|name| !known.contains(&name.as_str())))
+        };
+        if unknown(&input, NEW_STATUS_FIELDS) || unknown(&input["context"], &["name", "genre"]) {
+            return Err(unsupported(
+                "A new status takes state, context {name, genre}, iterationId, description and targetUrl only.",
+            ));
+        }
+        let input: NewStatus = serde_json::from_value(input).map_err(|why| {
+            invalid(&format!(
+                "A new status needs a state and a context with a name, with fields of their published types: {why}"
+            ))
+        })?;
+        let state = match &input.state {
+            Value::String(name) => name.clone(),
+            Value::Number(number) => number
+                .as_u64()
+                .and_then(|index| STATUS_STATES.get(usize::try_from(index).ok()?))
+                .map_or_else(String::new, |name| (*name).to_owned()),
+            _ => String::new(),
+        };
+        let status = Status {
+            iteration_id: input.iteration_id,
+            state,
+            context: input.context,
+            description: input.description,
+            target_url: input.target_url,
+            created_by: Some(created_by),
+            creation_date: Some(now.to_owned()),
+            updated_date: Some(now.to_owned()),
+        };
+        let ids: Vec<u32> = self
+            .iterations
+            .iter()
+            .filter_map(|iteration| u32::try_from(iteration["id"].as_u64()?).ok())
+            .collect();
+        if let Some(refusal) = status.refusal(&ids) {
+            return Err(invalid(&refusal));
+        }
+        let id = self
+            .statuses
+            .iter()
+            .filter_map(|status| status["id"].as_u64())
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let mut value = to_value(&status);
+        value["id"] = json!(id);
+        self.statuses.push(value.clone());
+        Ok(value)
+    }
+
+    /// Removes the statuses that a JSON Patch document's `remove` operations name by
+    /// `/{statusId}`, or none of them when one names no status.
+    pub(crate) fn remove_statuses(&mut self, input: &Value) -> Result<(), Response> {
+        let operations = input
+            .as_array()
+            .filter(|operations| !operations.is_empty())
+            .ok_or_else(|| unsupported("The statuses update takes a nonempty JSON Patch array."))?;
+        let mut ids = Vec::new();
+        for operation in operations {
+            let removal = operation.as_object().is_some_and(|fields| {
+                operation["op"] == "remove"
+                    && fields.iter().all(|(name, value)| {
+                        matches!(name.as_str(), "op" | "path")
+                            || (matches!(name.as_str(), "from" | "value") && value.is_null())
+                    })
+            });
+            let id = operation["path"]
+                .as_str()
+                .and_then(|path| path.strip_prefix('/'))
+                .and_then(|id| id.parse::<u64>().ok())
+                .filter(|_id| removal)
+                .ok_or_else(|| {
+                    unsupported(
+                        "The statuses update supports only remove operations whose path is /{statusId}.",
+                    )
+                })?;
+            if !self.statuses.iter().any(|status| status["id"] == id) {
+                return Err(error(
+                    StatusCode::NOT_FOUND,
+                    "StatusNotFound",
+                    "No status on this pull request has this ID, so no status was removed.",
+                ));
+            }
+            ids.push(id);
+        }
+        self.statuses
+            .retain(|status| !ids.iter().any(|id| status["id"] == *id));
+        Ok(())
     }
 
     /// The evaluations on `artifact`, leaving out the ones that don't apply unless asked for.

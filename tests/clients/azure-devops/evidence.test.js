@@ -4,7 +4,7 @@ import { test } from "node:test";
 import sdk from "azure-devops-node-api";
 import { GitPullRequestMergeStrategy, GitStatusState } from "azure-devops-node-api/interfaces/GitInterfaces.js";
 import { PolicyEvaluationStatus } from "azure-devops-node-api/interfaces/PolicyInterfaces.js";
-import { client, createProject, createReviewWorkflow, marker, start } from "./scenario-client.js";
+import { client, createProject, createReviewWorkflow, instant, marker, start } from "./scenario-client.js";
 
 const repository = "10000000-0000-4000-8000-000000000001";
 const approved = "30000000-0000-4000-8000-000000000001";
@@ -39,8 +39,8 @@ const scenario = (seeded = evidence, pullRequestId = 101) => ({
   ...seeded,
 });
 
-async function setup(t, pullRequestId = 101) {
-  const { devOps, portal } = await start(t);
+async function setup(t, pullRequestId = 101, options = {}) {
+  const { devOps, portal } = await start(t, options);
   const api = client(devOps);
   const project = await createProject(await api.getCoreApi(), name);
   const management = `api/management/devops/scenarios/fabrikam/${project}`;
@@ -283,4 +283,78 @@ test("the released client adds, lists and removes pull request labels", { timeou
   await assert.rejects(git.createPullRequestLabel({ name: "late" }, repository, 102, name), { statusCode: 409 });
   await assert.rejects(git.deletePullRequestLabels(repository, 102, "ready", name), { statusCode: 409 });
   assert.deepEqual(await git.getPullRequestLabels(repository, 102, name), [{ name: "ready", active: true }]);
+});
+
+test("the released client posts and removes pull request statuses", { timeout: 30000 }, async t => {
+  const { devOps, api, project, load, exported } = await setup(t, 101, { clockInstant: instant });
+  const git = await api.getGitApi();
+  const lint = { name: "lint", genre: "ci" };
+  const posted = await git.createPullRequestStatus({
+    state: GitStatusState.Failed, description: "Lint failed", targetUrl: "https://ci.example.test/runs/3",
+    iterationId: 2, context: lint,
+  }, repository, 101, name);
+  assert.deepEqual(
+    [posted.id, posted.iterationId, posted.state, posted.description, posted.targetUrl, posted.context, posted.createdBy.id],
+    [3, 2, GitStatusState.Failed, "Lint failed", "https://ci.example.test/runs/3", lint, "author-one"],
+  );
+  assert.equal(posted.creationDate.toISOString(), "2030-01-02T03:04:05.000Z");
+  assert.equal(posted.updatedDate.toISOString(), "2030-01-02T03:04:05.000Z");
+  const whole = await git.createPullRequestStatus({ state: "succeeded", context: { name: "review" } }, repository, 101, name);
+  assert.deepEqual([whole.id, "iterationId" in whole, whole.state], [4, false, GitStatusState.Succeeded]);
+  assert.deepEqual((await git.getPullRequestStatuses(repository, 101, name)).map(({ id }) => id), [1, 2, 3, 4]);
+
+  const preview = await send(devOps, project, "/statuses", "POST", { state: "pending", context: lint }, "7.2-preview.2");
+  assert.equal(preview.status, 200, await preview.clone().text());
+  assert.equal((await preview.json()).id, 5);
+  for (const [body, status] of [
+    [{ state: "pending", iterationId: 9, context: lint }, 400],
+    [{ state: "passed", context: lint }, 400],
+    [{ state: "pending", context: { name: "" } }, 400],
+    [{ state: "pending", context: lint, targetUrl: "ftp://ci.example.test/1" }, 400],
+    [{ context: lint }, 400],
+    [{ state: "pending" }, 400],
+    [{ state: "pending", context: { name: 7 } }, 400],
+    [{ state: "pending", context: lint, description: 7 }, 400],
+    [{ state: "pending", context: lint, properties: { weight: 1 } }, 501],
+    [{ state: "pending", context: { ...lint, weight: 1 } }, 501],
+  ]) assert.equal((await send(devOps, project, "/statuses", "POST", body)).status, status, JSON.stringify(body));
+
+  // An unknown status ID removes nothing.
+  const unknown = await send(devOps, project, "/statuses", "PATCH", [{ op: "remove", path: "/1" }, { op: "remove", path: "/9" }]);
+  assert.equal(unknown.status, 404);
+  assert.equal((await send(devOps, project, "/statuses", "PATCH", [{ op: "replace", path: "/1", value: {} }])).status, 501);
+  await git.updatePullRequestStatuses(null, [{ op: "remove", path: "/1" }, { op: "remove", path: "/3" }], repository, 101, name);
+  const removed = await send(devOps, project, "/statuses", "PATCH", [{ op: "remove", path: "/5" }], "7.2-preview.2");
+  assert.equal(removed.status, 204);
+  assert.deepEqual((await git.getPullRequestStatuses(repository, 101, name)).map(({ id }) => id), [2, 4]);
+  const listed = await send(devOps, project, "/statuses", "GET", undefined, "7.2-preview.2");
+  assert.equal(listed.status, 200);
+  assert.deepEqual((await listed.json()).value.map(({ id }) => id), [2, 4]);
+
+  const document = (await exported()).scenario;
+  assert.deepEqual(document.statuses.map(({ context, updatedDate }) => [context.name, updatedDate]),
+    [["build", undefined], ["review", "2030-01-02T03:04:05Z"]]);
+  document.pullRequest.pullRequestId = 104;
+  assert.equal((await load(document)).status, 200);
+  assert.deepEqual((await git.getPullRequestStatuses(repository, 104, name)).map(({ id, context }) => [id, context.name]),
+    [[1, "build"], [2, "review"]]);
+});
+
+test("a pull request created through the API refuses status writes", { timeout: 30000 }, async t => {
+  const { api, project } = await setup(t);
+  const created = await createReviewWorkflow(api, project, {
+    repository: { name: "created" },
+    pullRequest: { title: "Created", sourceRefName: "refs/heads/topic", targetRefName: "refs/heads/main",
+      reviewers: [{ id: "reviewer-one", displayName: "Riley Reviewer", vote: 0 }] },
+  });
+  const git = await api.getGitApi();
+  await assert.rejects(
+    git.createPullRequestStatus({ state: "pending", context: { name: "build" } }, created.repository.id, created.pullRequestId, name),
+    { statusCode: 501 },
+  );
+  await assert.rejects(
+    git.updatePullRequestStatuses(null, [{ op: "remove", path: "/1" }], created.repository.id, created.pullRequestId, name),
+    { statusCode: 501 },
+  );
+  assert.deepEqual(await git.getPullRequestStatuses(created.repository.id, created.pullRequestId, name), []);
 });

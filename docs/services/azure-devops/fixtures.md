@@ -27,7 +27,7 @@ The document may also seed [pull request evidence](#seed-pull-request-evidence).
 The document may also carry `iterations`, `statuses`, and `policyEvaluations` for its pull request. Each one is optional and defaults to empty. The [evidence suite](../../../tests/clients/azure-devops/evidence.test.js) seeds them and reads them through the released Node client.
 
 - Each iteration has a distinct positive `id` and a `sourceRefCommit` with a 40-digit hexadecimal `commitId`.
-- Each status has the `iterationId` of a seeded iteration, a `state` of `notSet`, `pending`, `succeeded`, `failed`, `error`, or `notApplicable`, and a `context` with a nonempty `name` and an optional `genre`. It may also have a `description`, a `targetUrl` that starts with `http://` or `https://`, a `createdBy` identity with an `id` of letters, digits, hyphens, or underscores, a nonempty `displayName`, and an optional `uniqueName`, and a `creationDate` in RFC 3339. The statuses read returns them numbered from `1` in fixture order.
+- Each status has a `state` of `notSet`, `pending`, `succeeded`, `failed`, `error`, or `notApplicable`, and a `context` with a nonempty `name` and an optional `genre`. It may also have the `iterationId` of a seeded iteration, a `description`, a `targetUrl` that starts with `http://` or `https://`, a `createdBy` identity with an `id` of letters, digits, hyphens, or underscores, a nonempty `displayName`, and an optional `uniqueName`, and a `creationDate` and `updatedDate` in RFC 3339. The statuses read returns them numbered from `1` in fixture order, followed by the statuses a client posts.
 - Each policy evaluation has a distinct `evaluationId` of letters, digits, hyphens, or underscores and a `status` of `queued`, `running`, `approved`, `rejected`, `notApplicable`, or `broken`. Its `artifactId` is `vstfs:///CodeReview/CodeReviewId/{projectId}/{pullRequestId}`, built from the project and pull request the fixture imports into. An evaluation may also have a `context` object, returned as seeded, and the `configuration` of the policy it checks: a positive `id`, `isEnabled`, `isBlocking`, a `type` with an `id` of letters, digits, hyphens, or underscores and a nonempty `displayName`, and optional `revision` (default `1`), `isDeleted` (default `false`), and `settings` object (default empty).
 
 ```json
@@ -46,9 +46,9 @@ The document may also carry `iterations`, `statuses`, and `policyEvaluations` fo
 }
 ```
 
-A client tells the current check from a stale one by taking the highest iteration ID and keeping the statuses with that `iterationId`. `scenario show` exports the seeded evidence with the other fields, so the document imports again unchanged.
+A client tells the current check from a stale one by taking the highest iteration ID and keeping the statuses with that `iterationId`. `scenario show` exports the seeded and posted statuses with the other evidence and fields, without status IDs, so the document imports again with the statuses renumbered from `1`.
 
-An evaluation seeded without a `configuration` returns none. A pull request created through the API has no statuses or evaluations, and its iterations read returns `501`.
+An evaluation seeded without a `configuration` returns none. A pull request created through the API has no statuses or evaluations, and its iterations read and status writes return `501`.
 
 A pull request ID names one pull request in its organization, so a fixture that reuses an ID held by another repository of the organization is refused. An imported repository answers the pull request list without a Git repository created through the API.
 

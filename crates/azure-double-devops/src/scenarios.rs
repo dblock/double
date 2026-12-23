@@ -675,13 +675,17 @@ impl Scenarios {
                 .put(&key, next, Precondition::Matches(current.version))
                 .is_ok()
             {
-                if matches!(
-                    call.route,
-                    "devops.reviewers.reset" | "devops.reviewer.delete" | "devops.label.delete"
-                ) {
-                    return Response::new(azure_double_provider::Bytes::new());
-                }
-                return json_response(StatusCode::OK, &result);
+                return match call.route {
+                    "devops.reviewers.reset" | "devops.reviewer.delete" | "devops.label.delete" => {
+                        Response::new(azure_double_provider::Bytes::new())
+                    }
+                    "devops.statuses.update" => {
+                        let mut response = Response::new(azure_double_provider::Bytes::new());
+                        *response.status_mut() = StatusCode::NO_CONTENT;
+                        response
+                    }
+                    _ => json_response(StatusCode::OK, &result),
+                };
             }
         }
     }
@@ -709,8 +713,14 @@ impl Scenarios {
                 "The request body must be JSON.",
             )
         })?;
-        if call.route == "devops.labels.create" {
-            return pull_requests::add_label(&mut scenario.pull_request, &input);
+        match call.route {
+            "devops.labels.create" => {
+                return pull_requests::add_label(&mut scenario.pull_request, &input);
+            }
+            "devops.statuses.create" | "devops.statuses.update" => {
+                return self.statuses(scenario, call, input);
+            }
+            _ => {}
         }
         if matches!(
             call.route,
@@ -768,6 +778,32 @@ impl Scenarios {
         )?;
         reviewers[index]["isFlagged"] = input["isFlagged"].clone();
         Ok(reviewers[index].clone())
+    }
+
+    /// Posts a status to, or removes statuses from, an imported pull request's evidence.
+    fn statuses(
+        &self,
+        scenario: &mut Scenario,
+        call: &Call<'_>,
+        input: Value,
+    ) -> Result<Value, Response> {
+        let Some(evidence) = scenario.evidence.as_mut() else {
+            return Err(unsupported(
+                "Statuses are written only on imported pull requests, and this one was created through the API.",
+            ));
+        };
+        if call.route == "devops.statuses.update" {
+            evidence.remove_statuses(&input)?;
+            return Ok(Value::Null);
+        }
+        let (now, _seconds) = service_time(&self.clock)?;
+        let actor = &scenario.actor;
+        let created_by = Identity {
+            id: actor["id"].as_str().unwrap_or_default().to_owned(),
+            display_name: actor["displayName"].as_str().unwrap_or_default().to_owned(),
+            unique_name: actor["uniqueName"].as_str().map(str::to_owned),
+        };
+        evidence.add_status(input, created_by, &now)
     }
 
     /// Creates or updates a thread, or adds or edits one of its comments.

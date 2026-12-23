@@ -276,19 +276,29 @@ pub(crate) fn check_version(call: &Call<'_>) -> Result<(), Response> {
     {
         return Ok(());
     }
-    let version = if call.route == "devops.evaluations.list" {
-        "7.1-preview.1"
-    } else {
-        "7.1"
-    };
-    if query_version.or(header_version) != Some(version)
-        || header_version.is_some_and(|sent| sent != version)
+    let versions = versions(call.route);
+    let version = query_version.or(header_version);
+    if version.is_none_or(|version| !versions.contains(&version))
+        || header_version.is_some_and(|sent| Some(sent) != version)
     {
         return Err(unsupported(&format!(
-            "This experimental provider accepts only api-version {version} on this route."
+            "This experimental provider accepts only api-version {} on this route.",
+            versions.join(" or ")
         )));
     }
     Ok(())
+}
+
+/// The API versions a route accepts. The pull request status routes also take 7.2-preview.2, the
+/// version the published Git 7.2 reference gives for them.
+fn versions(route: &str) -> &'static [&'static str] {
+    match route {
+        "devops.evaluations.list" => &["7.1-preview.1"],
+        "devops.statuses.list" | "devops.statuses.create" | "devops.statuses.update" => {
+            &["7.1", "7.2-preview.2"]
+        }
+        _ => &["7.1"],
+    }
 }
 
 pub(crate) fn git_locations() -> Response {
