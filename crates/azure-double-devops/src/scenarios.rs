@@ -539,10 +539,21 @@ impl Scenarios {
         call: &Call<'_>,
         except: Option<&str>,
     ) -> BTreeSet<String> {
+        self.active_branches_in(scope(call), except)
+    }
+
+    /// The branches that active pull requests of the repository at `[organization, project ID,
+    /// repository ID]`, other than the one stored at `except`, name as their source or target.
+    pub(crate) fn active_branches_in(
+        &self,
+        scope: [Option<&str>; 3],
+        except: Option<&str>,
+    ) -> BTreeSet<String> {
         let mut branches = BTreeSet::new();
         for (key, item) in self.store.snapshot().iter() {
-            let pull_request = &item.value.pull_request;
-            if in_scope(&item.value, call)
+            let scenario = &item.value;
+            let pull_request = &scenario.pull_request;
+            if in_repository(scenario, scope)
                 && pull_request["status"] == "active"
                 && except != Some(key)
             {
@@ -1074,8 +1085,21 @@ fn renamed_error() -> ManagementError {
 }
 
 fn in_scope(scenario: &Scenario, call: &Call<'_>) -> bool {
-    in_project(scenario, call)
-        && scenario.pull_request["repository"]["id"].as_str() == call.param("repositoryId")
+    in_repository(scenario, scope(call))
+}
+
+/// The call's `[organization, project ID, repository ID]`.
+fn scope<'a>(call: &'a Call<'_>) -> [Option<&'a str>; 3] {
+    ["organization", "projectId", "repositoryId"].map(|name| call.param(name))
+}
+
+fn in_repository(
+    scenario: &Scenario,
+    [organization, project, repository]: [Option<&str>; 3],
+) -> bool {
+    Some(scenario.organization.as_str()) == organization
+        && scenario.project["id"].as_str() == project
+        && scenario.pull_request["repository"]["id"].as_str() == repository
 }
 
 fn in_project(scenario: &Scenario, call: &Call<'_>) -> bool {

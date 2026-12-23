@@ -1,7 +1,7 @@
 //! Pull request completion: the merge strategies of `GitPullRequestMergeStrategy` over a three-way
 //! merge of whole files.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use azure_double_provider::Response;
@@ -10,11 +10,9 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::commits::{self, Draft, Stamp};
+use crate::commits::{self, Draft, Files, Stamp};
 use crate::git::{Repository, ancestor, ancestors, delete_head};
 use crate::protocol::{error, unsupported};
-
-type Files = BTreeMap<String, Arc<str>>;
 
 /// Completes `pull_request` in `repository` and returns the merge fields it gains. When the target
 /// branch already contains `last`, its `lastMergeSourceCommit`, nothing merges and the target head

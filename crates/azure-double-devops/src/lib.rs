@@ -362,7 +362,7 @@ impl Provider for DevOps {
             call.route,
             git_transport::DISCOVERY | git_transport::UPLOAD | git_transport::RECEIVE
         ) {
-            return git_transport::handle(&self.git, &self.projects, call);
+            return git_transport::handle(&self.git, &self.projects, &self.scenarios, call);
         }
         self.agents
             .handle(call)

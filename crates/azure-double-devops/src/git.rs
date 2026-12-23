@@ -596,15 +596,10 @@ fn delete_ref(
             "A ref update with both oldObjectId and newObjectId all zeros is outside this Git scenario.",
         ));
     }
-    if repository.metadata["defaultBranch"].as_str() == Some(update.name.as_str()) {
-        return Err(unsupported(
-            "Deleting the repository's default branch is outside this Git scenario.",
-        ));
-    }
-    if in_review.contains(&update.name) {
-        return Err(unsupported(
-            "Deleting a branch that an active pull request names as its source or target is outside this Git scenario.",
-        ));
+    if let Some(branch) = kept(repository, &update.name, in_review) {
+        return Err(unsupported(&format!(
+            "Deleting {branch} is outside this Git scenario."
+        )));
     }
     let status = if commits::branch(&update.name) {
         match repository.refs.get(&update.name) {
@@ -619,6 +614,22 @@ fn delete_ref(
         "invalidRefName"
     };
     Ok(ref_result(update, ZERO, status))
+}
+
+/// The branch `name` described as one that stays when it is the repository's default branch or
+/// one of the branches active pull requests name in `in_review`.
+pub(crate) fn kept(
+    repository: &Repository,
+    name: &str,
+    in_review: &BTreeSet<String>,
+) -> Option<&'static str> {
+    if repository.metadata["defaultBranch"].as_str() == Some(name) {
+        Some("the repository's default branch")
+    } else if in_review.contains(name) {
+        Some("a branch that an active pull request names as its source or target")
+    } else {
+        None
+    }
 }
 
 fn ref_result(update: &RefUpdate, new: &str, status: &str) -> Value {

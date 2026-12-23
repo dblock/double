@@ -23,10 +23,13 @@ pub(crate) const MAX_FILE: usize = 1024 * 1024;
 /// The most text a commit snapshot holds across its files, in bytes.
 pub(crate) const MAX_SNAPSHOT: usize = 16 * 1024 * 1024;
 
+/// A commit snapshot: each file's path and text.
+pub(crate) type Files = BTreeMap<String, Arc<str>>;
+
 #[derive(Clone, Debug)]
 pub(crate) struct Commit {
     pub(crate) metadata: Value,
-    pub(crate) files: Arc<BTreeMap<String, Arc<str>>>,
+    pub(crate) files: Arc<Files>,
     pub(crate) body: Arc<[u8]>,
 }
 

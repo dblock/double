@@ -12,10 +12,10 @@ use time::format_description::well_known::Rfc3339;
 use super::unpack::{Object, hex, unpack};
 use super::{MAX_PACKET, Packet, decoded, packet, read_packet, text, wire};
 use crate::commits::{
-    Commit, MAX_FILE, MAX_FILES, MAX_SNAPSHOT, ZERO, branch, hash, invalid, object_id, path,
-    record, visit_tree,
+    Commit, Files, MAX_FILE, MAX_FILES, MAX_SNAPSHOT, ZERO, branch, counts, hash, invalid,
+    object_id, path, record, visit_tree,
 };
-use crate::git::{Git, Repository};
+use crate::git::{Git, Repository, kept};
 
 const ADVERTISEMENT: &str = "application/x-git-receive-pack-advertisement";
 const REQUEST: &str = "application/x-git-receive-pack-request";
@@ -67,7 +67,14 @@ pub(super) fn advertise(repository: &Repository) -> Response {
     wire(ADVERTISEMENT, body)
 }
 
-pub(super) fn receive(git: &Git, key: &str, repository: &Repository, call: &Call<'_>) -> Response {
+/// Applies a push to the repository stored at `key`. A deletion keeps the branches `in_review`
+/// returns, as a REST ref update does; ordinary pushes don't read them.
+pub(super) fn receive(
+    git: &Git,
+    (key, repository): (&str, &Repository),
+    in_review: &dyn Fn() -> BTreeSet<String>,
+    call: &Call<'_>,
+) -> Response {
     let headers = call.request.headers();
     if call.request.uri().query().is_some()
         || headers
@@ -100,6 +107,11 @@ pub(super) fn receive(git: &Git, key: &str, repository: &Repository, call: &Call
                 }
             }
         };
+    let in_review = if request.commands.iter().any(|command| command.new == ZERO) {
+        in_review()
+    } else {
+        BTreeSet::new()
+    };
     let prepared: Vec<_> = request
         .commands
         .iter()
@@ -110,7 +122,7 @@ pub(super) fn receive(git: &Git, key: &str, repository: &Repository, call: &Call
         Err(response) => return response,
     };
     match git.modify_at(key, |current| {
-        Ok(apply(current, &request, &prepared, &date))
+        Ok(apply(current, &request, &prepared, (&date, &in_review)))
     }) {
         Ok(results) => report(&request, Ok(()), &results),
         Err(_response) => text(StatusCode::NOT_FOUND, "Repository not found.\n"),
@@ -176,12 +188,58 @@ fn prepare(
         });
     }
     if command.new == ZERO {
-        return Err("branch deletion is unsupported".to_owned());
+        return Ok(Vec::new());
     }
     let repository = known.repository;
-    let mut chain = Vec::new();
-    let mut id = command.new;
-    while !repository.commits.contains_key(id) {
+    let url = repository.metadata["url"].as_str().expect("repository URL");
+    let mut snapshots: BTreeMap<&str, Arc<Files>> = BTreeMap::new();
+    let mut commits = Vec::new();
+    for (id, data, commit) in new_commits(objects, repository, command.new)? {
+        let files = Arc::new(snapshot(objects, known, commit.tree)?);
+        let empty = Files::new();
+        let before = commit.parents.first().map_or(&empty, |parent| {
+            snapshots
+                .get(parent)
+                .map_or_else(|| &*repository.commits[*parent].files, |files| &**files)
+        });
+        let counts = counts(before, &files);
+        commits.push(Commit {
+            metadata: json!({
+                "commitId": id, "treeId": commit.tree, "parents": commit.parents,
+                "comment": commit.message, "author": commit.author, "committer": commit.committer,
+                "changeCounts": counts, "url": format!("{url}/commits/{id}"),
+            }),
+            files: Arc::clone(&files),
+            body: Arc::clone(data),
+        });
+        snapshots.insert(id, files);
+    }
+    Ok(commits)
+}
+
+/// A pushed commit's ID, its bytes and what they say.
+type Pushed<'o> = (&'o str, &'o Arc<[u8]>, Parsed<'o>);
+
+/// The pushed commits that `tip` reaches through every parent and the repository doesn't hold,
+/// each after its parents.
+fn new_commits<'o>(
+    objects: &'o BTreeMap<String, Object>,
+    repository: &Repository,
+    tip: &'o str,
+) -> Result<Vec<Pushed<'o>>, String> {
+    let mut ordered = Vec::new();
+    let mut parsed = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![(tip, false)];
+    while let Some((id, parents_done)) = pending.pop() {
+        if parents_done {
+            let (data, commit) = parsed.remove(id).expect("a parsed commit");
+            ordered.push((id, data, commit));
+            continue;
+        }
+        if repository.commits.contains_key(id) || !seen.insert(id) {
+            continue;
+        }
         let Some((kind, data)) = objects.get(id) else {
             return Err(format!("the pack is missing commit {id}"));
         };
@@ -191,51 +249,11 @@ fn prepare(
             _ => return Err("a branch must point to a commit".to_owned()),
         }
         let commit = parse_commit(data)?;
-        let parent = commit.parent;
-        chain.push((id, data, commit));
-        match parent {
-            Some(parent) => id = parent,
-            None => break,
-        }
+        pending.push((id, true));
+        pending.extend(commit.parents.iter().rev().map(|parent| (*parent, false)));
+        parsed.insert(id, (data, commit));
     }
-    let url = repository.metadata["url"].as_str().expect("repository URL");
-    let mut previous = chain
-        .last()
-        .and_then(|(_, _, commit)| commit.parent)
-        .and_then(|parent| repository.commits.get(parent))
-        .map(|commit| Arc::clone(&commit.files));
-    let mut commits = Vec::new();
-    for (id, data, commit) in chain.into_iter().rev() {
-        let files = snapshot(objects, known, commit.tree)?;
-        let empty = BTreeMap::new();
-        let before = previous.as_deref().unwrap_or(&empty);
-        let added = files
-            .keys()
-            .filter(|name| !before.contains_key(*name))
-            .count();
-        let deleted = before
-            .keys()
-            .filter(|name| !files.contains_key(*name))
-            .count();
-        let edited = files
-            .iter()
-            .filter(|(name, text)| before.get(*name).is_some_and(|old| old != *text))
-            .count();
-        let files = Arc::new(files);
-        previous = Some(Arc::clone(&files));
-        commits.push(Commit {
-            metadata: json!({
-                "commitId": id, "treeId": commit.tree,
-                "parents": commit.parent.into_iter().collect::<Vec<_>>(),
-                "comment": commit.message, "author": commit.author, "committer": commit.committer,
-                "changeCounts": { "Add": added, "Edit": edited, "Delete": deleted },
-                "url": format!("{url}/commits/{id}"),
-            }),
-            files,
-            body: Arc::clone(data),
-        });
-    }
-    Ok(commits)
+    Ok(ordered)
 }
 
 /// Reads a commit's tree into the text snapshot that REST commits store, with the same limits.
@@ -243,7 +261,7 @@ fn snapshot(
     objects: &BTreeMap<String, Object>,
     known: &mut Known<'_>,
     tree: &str,
-) -> Result<BTreeMap<String, Arc<str>>, String> {
+) -> Result<Files, String> {
     let mut walk = Walk {
         objects,
         known,
@@ -265,7 +283,7 @@ fn snapshot(
 
 struct Parsed<'a> {
     tree: &'a str,
-    parent: Option<&'a str>,
+    parents: Vec<&'a str>,
     author: Value,
     committer: Value,
     message: &'a str,
@@ -287,18 +305,13 @@ fn parse_commit(data: &[u8]) -> Result<Parsed<'_>, String> {
             _ => {}
         }
     }
-    if parents.len() > 1 {
-        return Err(
-            "merge commits are unsupported; the repository stores linear history".to_owned(),
-        );
-    }
     let tree = tree.filter(|id| object_id(id)).ok_or_else(malformed)?;
     if !parents.iter().all(|id| object_id(id)) {
         return Err(malformed());
     }
     Ok(Parsed {
         tree,
-        parent: parents.first().copied(),
+        parents,
         author: author.ok_or_else(malformed)?,
         committer: committer.ok_or_else(malformed)?,
         message: message.strip_suffix('\n').unwrap_or(message),
@@ -329,7 +342,7 @@ fn identity(value: &str) -> Option<Value> {
 struct Walk<'o, 'k, 'r> {
     objects: &'o BTreeMap<String, Object>,
     known: &'k mut Known<'r>,
-    files: BTreeMap<String, Arc<str>>,
+    files: Files,
     bytes: usize,
 }
 
@@ -426,7 +439,7 @@ fn apply(
     repository: &mut Repository,
     request: &Request<'_>,
     prepared: &[Result<Vec<Commit>, String>],
-    date: &str,
+    (date, in_review): (&str, &BTreeSet<String>),
 ) -> Vec<Result<(), String>> {
     let mut results: Vec<_> = request
         .commands
@@ -434,6 +447,11 @@ fn apply(
         .zip(prepared)
         .map(|(command, commits)| {
             commits.as_ref().map_err(Clone::clone)?;
+            if command.new == ZERO
+                && let Some(branch) = kept(repository, command.name, in_review)
+            {
+                return Err(format!("deleting {branch} is unsupported"));
+            }
             let current = repository
                 .refs
                 .get(command.name)
@@ -459,6 +477,10 @@ fn apply(
         let (Ok(()), Ok(commits)) = (result, commits) else {
             continue;
         };
+        if command.new == ZERO {
+            repository.refs.remove(command.name);
+            continue;
+        }
         for commit in commits {
             let id = commit.metadata["commitId"].as_str().expect("commit ID");
             if !repository.commits.contains_key(id) {
@@ -602,7 +624,12 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use super::{Command, Known, Object, TOO_LARGE, packet, parse, parse_commit, snapshot};
+    use serde_json::json;
+
+    use super::{
+        Command, Known, Object, Request, TOO_LARGE, apply, packet, parse, parse_commit, prepare,
+        snapshot,
+    };
     use crate::commits::hash;
     use crate::git::Repository;
 
@@ -718,23 +745,123 @@ mod tests {
         assert!(parse(b"0000").is_none());
     }
 
+    /// Stores a commit of `tree` with `parents` and returns its ID.
+    fn commit(objects: &mut BTreeMap<String, Object>, tree: &str, parents: &[&str]) -> String {
+        let mut data = format!("tree {tree}\n");
+        for parent in parents {
+            data.extend(["parent ", parent, "\n"]);
+        }
+        data.push_str("author A <a@example.test> 1700000000 +0000\ncommitter A <a@example.test> 1700000000 +0000\n\nMessage\n");
+        let id = hash("commit", data.as_bytes());
+        objects.insert(id.clone(), ("commit", Arc::from(data.as_bytes())));
+        id
+    }
+
     #[test]
-    fn commit_reads_linear_history_and_identities() {
+    fn merge_push_stores_parents_first_with_every_parent() {
+        let mut repository = Repository::default();
+        repository.metadata = json!({ "url": "https://localhost/repository" });
+        let mut objects = BTreeMap::new();
+        let mut files = Vec::new();
+        for name in ["base.txt", "left.txt", "right.txt"] {
+            let blob = hash("blob", name.as_bytes());
+            objects.insert(blob.clone(), ("blob", Arc::from(name.as_bytes())));
+            files.push((name, blob));
+        }
+        let mut tree_of = |indexes: &[usize]| {
+            let entries: Vec<_> = indexes
+                .iter()
+                .map(|index| ("100644", files[*index].0, files[*index].1.as_str()))
+                .collect();
+            tree(&mut objects, &entries)
+        };
+        let (base_tree, left_tree) = (tree_of(&[0]), tree_of(&[0, 1]));
+        let (right_tree, merge_tree) = (tree_of(&[0, 2]), tree_of(&[0, 1, 2]));
+        let base = commit(&mut objects, &base_tree, &[]);
+        let left = commit(&mut objects, &left_tree, &[&base]);
+        let right = commit(&mut objects, &right_tree, &[&base]);
+        let merge = commit(&mut objects, &merge_tree, &[&left, &right]);
+        let command = Command {
+            old: OLD,
+            new: &merge,
+            name: "refs/heads/main",
+        };
+        let commits =
+            prepare(&objects, &mut Known::new(&repository), &command).expect("prepare merge");
+        let ids: Vec<_> = commits
+            .iter()
+            .map(|commit| commit.metadata["commitId"].as_str().expect("an ID"))
+            .collect();
+        assert_eq!(ids, [&base, &left, &right, &merge]);
+        let merged = &commits[3].metadata;
+        assert_eq!(merged["parents"], json!([left, right]));
+        assert_eq!(
+            merged["changeCounts"],
+            json!({ "Add": 1, "Edit": 0, "Delete": 0 })
+        );
+        assert_eq!(commits[3].files.len(), 3);
+    }
+
+    #[test]
+    fn deletion_keeps_the_default_branch_and_branches_in_review() {
+        let mut repository = Repository::default();
+        repository.metadata = json!({ "defaultBranch": "refs/heads/main" });
+        for name in ["main", "review", "old", "moved"] {
+            repository
+                .refs
+                .insert(format!("refs/heads/{name}"), NEW.to_owned());
+        }
+        let command = |name, old| Command {
+            old,
+            new: OLD,
+            name,
+        };
+        let request = Request {
+            commands: vec![
+                command("refs/heads/main", NEW),
+                command("refs/heads/review", NEW),
+                command("refs/heads/old", NEW),
+                command("refs/heads/moved", OLD),
+            ],
+            report: true,
+            sideband: false,
+            atomic: false,
+            pack: b"",
+        };
+        let prepared = vec![Ok(Vec::new()); 4];
+        let in_review = ["refs/heads/review".to_owned()].into();
+        let results = apply(&mut repository, &request, &prepared, ("", &in_review));
+        assert_eq!(
+            results,
+            [
+                Err("deleting the repository's default branch is unsupported".to_owned()),
+                Err("deleting a branch that an active pull request names as its source or target is unsupported".to_owned()),
+                Ok(()),
+                Err("the branch moved; fetch and push again".to_owned()),
+            ]
+        );
+        assert_eq!(
+            repository.refs.keys().collect::<Vec<_>>(),
+            ["refs/heads/main", "refs/heads/moved", "refs/heads/review"]
+        );
+    }
+
+    #[test]
+    fn commit_reads_parents_and_identities() {
         let body = format!(
             "tree {NEW}\nparent {NEW}\nauthor Avery Green <avery@example.test> 1700000000 +0100\ncommitter Casey Reed <casey@example.test> 1700000060 -0500\ngpgsig -----BEGIN-----\n \n -----END-----\n\nSubject\n\nBody\n"
         );
         let commit = parse_commit(body.as_bytes()).expect("parse commit");
-        assert_eq!((commit.tree, commit.parent), (NEW, Some(NEW)));
+        assert_eq!(commit.tree, NEW);
+        assert_eq!(commit.parents, [NEW]);
         assert_eq!(commit.author["name"], "Avery Green");
         assert_eq!(commit.author["date"], "2023-11-14T22:13:20Z");
         assert_eq!(commit.committer["email"], "casey@example.test");
         assert_eq!(commit.message, "Subject\n\nBody");
 
-        let merge = body.replace("author", &format!("parent {NEW}\nauthor"));
-        assert_eq!(
-            parse_commit(merge.as_bytes()).err().as_deref(),
-            Some("merge commits are unsupported; the repository stores linear history")
-        );
+        let merge = body.replace("author", &format!("parent {OLD}\nauthor"));
+        let merge = parse_commit(merge.as_bytes()).expect("parse merge");
+        assert_eq!(merge.parents, [NEW, OLD]);
         let bad = body.replace("1700000000 +0100", "soon");
         assert!(parse_commit(bad.as_bytes()).is_err());
     }

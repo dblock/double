@@ -733,38 +733,93 @@ fn refused(f: &Fixture, args: &[&str], reason: &str) {
 fn test_push_refuses_what_the_store_cannot_hold() {
     let f = Fixture::new("push-refused");
     let base = f.push(MAIN, ZERO, "/fixture.txt", "add", "remote content\n");
-    f.branch("refs/heads/keep", &base);
     success(&f.clone(Auth::Header(""), &[]));
-    refused(
-        &f,
-        &["origin", "--delete", "keep"],
-        "branch deletion is unsupported",
-    );
-
     success(&f.local(&["switch", "-q", "-c", "exec"]));
     fs::write(f.home.join("checkout/run.sh"), "echo run\n").expect("write script");
     success(&f.local(&["add", "--chmod=+x", "run.sh"]));
     success(&f.local(&[&AUTHOR[..], &["commit", "-q", "-m", "Executable"]].concat()));
     refused(&f, &["origin", "exec"], "executable files are unsupported");
 
-    success(&f.local(&["switch", "-q", "-c", "merged", "main"]));
-    commit(&f, "side.txt", Some("side\n"), "Side");
+    success(&f.local(&[&AUTHOR[..], &["tag", "-a", "v1", "-m", "Version", "main"]].concat()));
+    refused(&f, &["origin", "v1"], "tags are unsupported");
+
+    assert_eq!(rest(&f, "refs")["count"], 1);
+    assert_eq!(f.tip(MAIN), base);
+}
+
+fn test_push_merge_then_delete_branches() {
+    let f = Fixture::new("push-merge");
+    f.push(MAIN, ZERO, "/fixture.txt", "add", "remote content\n");
+    success(&f.clone(Auth::Header(""), &[]));
+    success(&f.local(&["switch", "-q", "-c", "side"]));
+    let side = commit(&f, "side.txt", Some("side\n"), "Side");
+    success(&push(&f, &["origin", "side"]));
+    success(&f.local(&["switch", "-q", "main"]));
+    let main = commit(&f, "main.txt", Some("main\n"), "Main");
     success(
         &f.local(
             &[
                 &AUTHOR[..],
-                &["merge", "-q", "--no-ff", "-m", "Merge", "exec"],
+                &["merge", "-q", "--no-ff", "-m", "Merge side", "side"],
             ]
             .concat(),
         ),
     );
-    refused(&f, &["origin", "merged"], "merge commits are unsupported");
+    let merge = f.rev("HEAD");
+    success(&push(&f, &["origin", "main"]));
+    assert_eq!(f.tip(MAIN), merge);
+    let merged = rest(&f, &format!("commits/{merge}"));
+    assert_eq!(merged["parents"], json!([main, side]));
+    assert_eq!(
+        merged["changeCounts"],
+        json!({"Add": 1, "Edit": 0, "Delete": 0})
+    );
+    let record = rest(&f, "pushes/3?includeCommits=16");
+    assert_eq!(record["commits"].as_array().expect("push commits").len(), 2);
 
-    success(&f.local(&[&AUTHOR[..], &["tag", "-a", "v1", "-m", "Version", "main"]].concat()));
-    refused(&f, &["origin", "v1"], "tags are unsupported");
+    let url = f.url(&f.project, &f.repository);
+    success(&f.git(
+        None,
+        Some(Auth::Header("")),
+        &["clone", "-q", &url, "fresh"],
+    ));
+    success(&f.git(Some("fresh"), None, &["fsck", "--strict"]));
+    assert_eq!(
+        success(&f.git(Some("fresh"), None, &["log", "-1", "--format=%P"])),
+        format!("{main} {side}\n").as_bytes()
+    );
 
+    let output = push(&f, &["origin", "--delete", "side"]);
+    success(&output);
+    assert!(trace(&output).contains("ok refs/heads/side"));
+    assert!(
+        rest(&f, "refs")["value"]
+            .as_array()
+            .expect("refs")
+            .iter()
+            .all(|item| item["name"] != "refs/heads/side")
+    );
+
+    refused(
+        &f,
+        &["origin", "--delete", "main"],
+        "deleting the repository's default branch is unsupported",
+    );
+    success(&f.local(&["switch", "-q", "-c", "review"]));
+    commit(&f, "review.txt", Some("review\n"), "Review");
+    success(&push(&f, &["origin", "review"]));
+    f.api(
+        "POST",
+        &format!("{}/pullRequests", f.rest),
+        &json!({ "sourceRefName": "refs/heads/review", "targetRefName": MAIN, "title": "Review" }),
+    );
+    refused(
+        &f,
+        &["origin", "--delete", "review"],
+        "deleting a branch that an active pull request names as its source or target is unsupported",
+    );
+    assert_eq!(f.tip(MAIN), merge);
     assert_eq!(rest(&f, "refs")["count"], 2);
-    assert_eq!(f.tip("refs/heads/keep"), base);
 }
 
 fn test_push_streams_a_large_pack_after_the_probe() {
@@ -982,6 +1037,7 @@ fn main() {
                 test_push_new_branch_with_several_commits();
             }
             "test_push_fast_forward_then_force" => test_push_fast_forward_then_force(),
+            "test_push_merge_then_delete_branches" => test_push_merge_then_delete_branches(),
             "test_push_refuses_what_the_store_cannot_hold" => {
                 test_push_refuses_what_the_store_cannot_hold();
             }

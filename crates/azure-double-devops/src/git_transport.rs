@@ -13,6 +13,7 @@ use crate::commits::{invalid, object_id};
 use crate::git::{Git, Repository, reach};
 use crate::projects::Projects;
 use crate::protocol::{authorize, error, unsupported};
+use crate::scenarios::Scenarios;
 
 mod pack;
 mod receive;
@@ -46,7 +47,12 @@ pub(crate) const ROUTES: [(&str, Method, &str); 3] = [
     ),
 ];
 
-pub(crate) fn handle(git: &Git, projects: &Projects, call: &Call<'_>) -> Response {
+pub(crate) fn handle(
+    git: &Git,
+    projects: &Projects,
+    scenarios: &Scenarios,
+    call: &Call<'_>,
+) -> Response {
     if !call
         .origins
         .get(Host::DevOps)
@@ -63,11 +69,12 @@ pub(crate) fn handle(git: &Git, projects: &Projects, call: &Call<'_>) -> Respons
     }
 
     let organization = call.param("organization").expect("organization");
-    let Some((key, repository)) = projects
-        .id_by_name(
-            organization,
-            call.param("projectName").expect("project name"),
-        )
+    let project = projects.id_by_name(
+        organization,
+        call.param("projectName").expect("project name"),
+    );
+    let Some((key, repository)) = project
+        .clone()
         .zip(
             percent_encoding::percent_decode_str(
                 call.param("repositoryName").expect("repository name"),
@@ -85,7 +92,13 @@ pub(crate) fn handle(git: &Git, projects: &Projects, call: &Call<'_>) -> Respons
         return receive::advertise(&repository);
     }
     if call.route == RECEIVE {
-        return receive::receive(git, &key, &repository, call);
+        let scope = [
+            Some(organization),
+            project.as_deref(),
+            repository.metadata["id"].as_str(),
+        ];
+        let in_review = || scenarios.active_branches_in(scope, None);
+        return receive::receive(git, (&key, &repository), &in_review, call);
     }
     if !call
         .request
