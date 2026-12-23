@@ -145,6 +145,17 @@ pub(crate) fn paging(call: &Call<'_>) -> Result<(usize, usize), Response> {
     ))
 }
 
+/// Refuses a `searchCriteria.includeLinks` other than `false` for a list whose items carry no
+/// `_links`.
+pub(crate) fn refuse_links(call: &Call<'_>, list: &str) -> Result<(), Response> {
+    if decoded_query(call, "searchCriteria.includeLinks")?.is_some_and(|links| links != "false") {
+        return Err(unsupported(&format!(
+            "{list} carry no _links. Send searchCriteria.includeLinks=false or omit it."
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn input<T: DeserializeOwned>(call: &Call<'_>) -> Result<T, Response> {
     let value: Value = serde_json::from_slice(call.request.body()).map_err(|_invalid| {
         error(
@@ -207,6 +218,14 @@ pub(crate) fn check_version(call: &Call<'_>) -> Result<(), Response> {
             "searchCriteria.queryTimeRangeType",
             "$skip",
             "$top",
+        ],
+        "devops.pushes.list" => &[
+            "api-version",
+            "$skip",
+            "$top",
+            "searchCriteria.fromDate",
+            "searchCriteria.includeRefUpdates",
+            "searchCriteria.includeLinks",
         ],
         "devops.iterations.list" => &["api-version", "includeCommits"],
         "devops.evaluations.list" => &["api-version", "artifactId", "includeNotApplicable"],

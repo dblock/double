@@ -13,8 +13,8 @@ use crate::evidence::{self, Evidence, Identity};
 use crate::git::{Git, Repository as GitRepository, repository_url};
 use crate::projects::Projects;
 use crate::protocol::{
-    decoded_query, error, identifier, json_response, organization_url, paging, service_time,
-    unsupported,
+    decoded_query, error, identifier, json_response, organization_url, paging, refuse_links,
+    service_time, unsupported,
 };
 use crate::pull_requests::{self, reviewer_index};
 
@@ -1017,12 +1017,7 @@ impl Search {
                 "Imported pull requests carry no creation date, so searchCriteria.minTime and searchCriteria.queryTimeRangeType aren't served.",
             ));
         }
-        if decoded_query(call, "searchCriteria.includeLinks")?.is_some_and(|links| links != "false")
-        {
-            return Err(unsupported(
-                "Pull request lists carry no _links. Send searchCriteria.includeLinks=false or omit it.",
-            ));
-        }
+        refuse_links(call, "Pull request lists")?;
         let (skip, top) = paging(call)?;
         Ok(Self {
             statuses: statuses(decoded_query(call, "searchCriteria.status")?.as_deref())?,

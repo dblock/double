@@ -190,6 +190,7 @@ impl DevOps {
             | "devops.refs.list"
             | "devops.refs.update"
             | "devops.pushes.create"
+            | "devops.pushes.list"
             | "devops.pushes.get"
             | "devops.commits.get"
             | "devops.items.get" => self.handle_git(call),
@@ -287,6 +288,7 @@ impl Provider for DevOps {
             ("devops.refs.list", Method::GET, "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/refs"),
             ("devops.refs.update", Method::POST, "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/refs"),
             ("devops.pushes.create", Method::POST, "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pushes"),
+            ("devops.pushes.list", Method::GET, "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pushes"),
             ("devops.pushes.get", Method::GET, "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pushes/{pushId}"),
             ("devops.commits.get", Method::GET, "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/commits/{commitId}"),
             ("devops.items.get", Method::GET, "/{organization}/{projectId}/_apis/git/repositories/{repositoryId}/items"),

@@ -9,12 +9,14 @@ use azure_double_provider::{Call, Response};
 use azure_double_state::{Precondition, PutRefused, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::{Rfc2822, Rfc3339};
 
 use crate::commits::{self, Commit, RefUpdate, ZERO};
 use crate::projects::Projects;
 use crate::protocol::{
-    decoded_query, error, input, json_response, organization_url, project_not_found, query,
-    unsupported,
+    decoded_query, error, input, json_response, organization_url, paging, project_not_found, query,
+    refuse_links, unsupported,
 };
 
 #[derive(Debug)]
@@ -331,9 +333,62 @@ fn read(repository: &Repository, call: &Call<'_>) -> Result<Value, Response> {
             }
             Ok(push)
         }
+        "devops.pushes.list" => list_pushes(repository, call),
         "devops.items.get" => item(repository, call),
         _ => Err(unsupported(call.route)),
     }
+}
+
+/// Lists the repository's pushes newest first, as the Pushes - List sample orders them, from
+/// `searchCriteria.fromDate` on, then pages them with `$skip` and `$top`. Pushes carry their ref
+/// updates only when `searchCriteria.includeRefUpdates` is true, and never their commits.
+fn list_pushes(repository: &Repository, call: &Call<'_>) -> Result<Value, Response> {
+    let (skip, top) = paging(call)?;
+    let from = decoded_query(call, "searchCriteria.fromDate")?
+        .map(|text| {
+            date(&text).ok_or_else(|| {
+                unsupported("searchCriteria.fromDate must be an RFC 3339 or RFC 2822 date.")
+            })
+        })
+        .transpose()?;
+    let include_ref_updates = match query(call, "searchCriteria.includeRefUpdates") {
+        None | Some("false") => false,
+        Some("true") => true,
+        _ => {
+            return Err(unsupported(
+                "searchCriteria.includeRefUpdates must be a boolean.",
+            ));
+        }
+    };
+    refuse_links(call, "Push lists")?;
+    let mut pushes: Vec<Value> = repository
+        .pushes
+        .values()
+        .filter(|push| from.is_none_or(|from| push["date"].as_str().and_then(date) >= Some(from)))
+        .cloned()
+        .collect();
+    pushes.sort_by_key(|push| std::cmp::Reverse(push["pushId"].as_u64()));
+    let pushes: Vec<Value> = pushes
+        .into_iter()
+        .skip(skip)
+        .take(top)
+        .map(|mut push| {
+            let fields = push.as_object_mut().expect("push");
+            fields.remove("commits");
+            if !include_ref_updates {
+                fields.remove("refUpdates");
+            }
+            push
+        })
+        .collect();
+    Ok(json!({ "count": pushes.len(), "value": pushes }))
+}
+
+/// Parses an RFC 3339 date, or the RFC 2822 date the released Node client sends for a `Date`.
+fn date(text: &str) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(text, &Rfc3339)
+        .or_else(|_invalid| OffsetDateTime::parse(text, &Rfc2822))
+        .ok()
 }
 
 fn item(repository: &Repository, call: &Call<'_>) -> Result<Value, Response> {

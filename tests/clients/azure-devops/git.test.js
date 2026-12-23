@@ -172,6 +172,41 @@ test("push reads omit commits and ref updates by default", { timeout: 30000 }, a
   assert.equal(Object.hasOwn(commitsOnly, "refUpdates"), false);
 });
 
+test("the released client lists a repository's pushes newest first, from a date and with ref updates", { timeout: 30000 }, async (t) => {
+  const { git, id, project, portal } = await setup(t);
+  const { initial, commit } = await history(git, id, project);
+  const later = "2030-01-02T04:04:05Z";
+  const clockUrl = new URL("api/management/time", portal);
+  const clock = await fetch(clockUrl);
+  const moved = await fetch(clockUrl, {
+    method: "PUT", headers: { "content-type": "application/json", "if-match": clock.headers.get("etag") },
+    body: JSON.stringify({ instant: later }),
+  });
+  assert.equal(moved.status, 200);
+  const second = await git.createPush(push(feature, commit, "Later change", "/README.md", "Later\n", 2), id, project);
+  const listed = await git.getPushes(id, project);
+  // The branch that history() creates through Refs - Update records no push here.
+  assert.deepEqual(listed.map(({ pushId }) => pushId), [second.pushId, initial.pushId]);
+  assert.deepEqual(listed.map(({ date }) => date.toISOString()), [new Date(later).toISOString(), new Date(instant).toISOString()]);
+  for (const item of listed) {
+    assert.equal(Object.hasOwn(item, "refUpdates"), false);
+    assert.equal(Object.hasOwn(item, "commits"), false);
+    assert.equal(item.repository.id, id);
+  }
+  assert.deepEqual((await git.getPushes(id, project, 0, 1)).map(({ pushId }) => pushId), [second.pushId]);
+  assert.deepEqual((await git.getPushes(id, project, 1, 5)).map(({ pushId }) => pushId), [initial.pushId]);
+  // The client sends a Date as an HTTP date with whole seconds.
+  const recent = await git.getPushes(id, project, undefined, undefined, { fromDate: new Date(later) });
+  assert.deepEqual(recent.map(({ pushId }) => pushId), [second.pushId]);
+  assert.deepEqual(await git.getPushes(id, project, undefined, undefined, { fromDate: new Date("2030-01-03T00:00:00Z") }), []);
+  const withRefs = await git.getPushes(id, project, undefined, undefined, { includeRefUpdates: true, includeLinks: false });
+  assert.deepEqual(withRefs.map(({ refUpdates }) => refUpdates.map(({ name, newObjectId }) => [name, newObjectId])), [
+    [[feature, second.commits[0].commitId]], [[main, commit]],
+  ]);
+  await assert.rejects(git.getPushes(id, project, undefined, undefined, { includeLinks: true }), { statusCode: 501 });
+  await assert.rejects(git.getPushes(id, project, undefined, undefined, { toDate: new Date(later) }), { statusCode: 501 });
+});
+
 test("item links retain their resolved revision after the default branch moves", { timeout: 30000 }, async (t) => {
   const { git, id, project } = await setup(t);
   const path = "/src/caf\u00e9 notes.txt";
