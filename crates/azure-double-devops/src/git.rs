@@ -67,7 +67,50 @@ impl Git {
             .ok_or_else(|| not_found("RepositoryNotFound"))
     }
 
-    pub(crate) fn handle(&self, projects: &Projects, call: &Call<'_>) -> Response {
+    /// Whether the call's repository segment is the ID of a created repository.
+    pub(crate) fn holds(&self, call: &Call<'_>) -> bool {
+        self.store.get(&repository_key(call)).is_some()
+    }
+
+    /// Whether a created repository in `project` other than `id` is named `name`, compared
+    /// without ASCII case, or `id` is created under another name.
+    pub(crate) fn conflicts(
+        &self,
+        (organization, project): (&str, &str),
+        id: &str,
+        name: &str,
+    ) -> bool {
+        self.store.snapshot().iter().any(|(_key, item)| {
+            let metadata = &item.value.metadata;
+            let stored = metadata["name"].as_str().expect("repository name");
+            item.value.organization == organization
+                && metadata["project"]["id"] == project
+                && (metadata["id"] == id) != stored.eq_ignore_ascii_case(name)
+        })
+    }
+
+    /// The ID of the repository named `name` in the call's project, compared without ASCII case,
+    /// as repository names are unique that way.
+    pub(crate) fn id_by_name(&self, call: &Call<'_>, name: &str) -> Option<String> {
+        self.store.snapshot().iter().find_map(|(_key, item)| {
+            let metadata = &item.value.metadata;
+            (in_scope(&item.value, call)
+                && metadata["name"]
+                    .as_str()
+                    .is_some_and(|stored| stored.eq_ignore_ascii_case(name)))
+            .then(|| metadata["id"].as_str().expect("repository ID").to_owned())
+        })
+    }
+
+    /// Serves the repository, ref, push, commit and item routes. `imported` holds the
+    /// repositories that imported pull request fixtures name in the call's project, which list
+    /// and read like repositories created through the API.
+    pub(crate) fn handle(
+        &self,
+        projects: &Projects,
+        imported: &[Value],
+        call: &Call<'_>,
+    ) -> Response {
         let organization = call.param("organization").expect("organization");
         let project_id = call.param("projectId").expect("project");
         let Some(project) = projects.metadata(organization, project_id) else {
@@ -79,25 +122,39 @@ impl Git {
         };
         if call.request.method() == Method::GET {
             if call.route == "devops.repositories.list" {
-                let values: Vec<_> = self
+                let mut values: Vec<_> = self
                     .store
                     .snapshot()
                     .iter()
                     .filter(|(_key, item)| in_scope(&item.value, call))
                     .map(|(_key, item)| item.value.metadata.clone())
                     .collect();
+                for repository in imported {
+                    if !values.iter().any(|listed| listed["id"] == repository["id"]) {
+                        values.push(repository.clone());
+                    }
+                }
                 return json_response(
                     StatusCode::OK,
                     &json!({ "count": values.len(), "value": values }),
                 );
             }
-            return match self.repository(call).and_then(|repo| read(&repo, call)) {
+            let repository = self.repository(call);
+            if call.route == "devops.repositories.get"
+                && repository.is_err()
+                && let Some(repository) = imported
+                    .iter()
+                    .find(|repository| repository["id"].as_str() == call.param("repositoryId"))
+            {
+                return json_response(StatusCode::OK, repository);
+            }
+            return match repository.and_then(|repo| read(&repo, call)) {
                 Ok(value) => json_response(StatusCode::OK, &value),
                 Err(response) => response,
             };
         }
         if call.route == "devops.repositories.create" {
-            return match self.create(&project, call) {
+            return match self.create(&project, imported, call) {
                 Ok(value) => json_response(StatusCode::CREATED, &value),
                 Err(response) => response,
             };
@@ -127,7 +184,14 @@ impl Git {
         }
     }
 
-    fn create(&self, project: &Value, call: &Call<'_>) -> Result<Value, Response> {
+    /// Creates a repository, unless a created or an imported repository in the project has its
+    /// name.
+    fn create(
+        &self,
+        project: &Value,
+        imported: &[Value],
+        call: &Call<'_>,
+    ) -> Result<Value, Response> {
         loop {
             let id = self.next_id();
             let repository = create(project, call, &id)?;
@@ -136,15 +200,17 @@ impl Git {
             match self
                 .store
                 .put_checked(&key, repository, Precondition::Absent, |current| {
-                    if current.iter().any(|(_key, item)| {
-                        in_scope(&item.value, call)
-                            && item.value.metadata["name"]
-                                .as_str()
-                                .expect("repository name")
-                                .eq_ignore_ascii_case(
-                                    metadata["name"].as_str().expect("repository name"),
-                                )
-                    }) {
+                    let name = metadata["name"].as_str().expect("repository name");
+                    let taken = |stored: &Value| {
+                        stored["name"]
+                            .as_str()
+                            .is_some_and(|stored| stored.eq_ignore_ascii_case(name))
+                    };
+                    if imported.iter().any(taken)
+                        || current.iter().any(|(_key, item)| {
+                            in_scope(&item.value, call) && taken(&item.value.metadata)
+                        })
+                    {
                         Err(())
                     } else {
                         Ok(())
@@ -211,10 +277,9 @@ fn create(project: &Value, call: &Call<'_>, id: &str) -> Result<Repository, Resp
             "The repository's project ID must match the request's project.",
         ));
     }
-    let project_id = call.param("projectId").expect("project");
     let metadata = json!({
         "id": id, "name": input.name, "project": project,
-        "url": format!("{}{project_id}/_apis/git/repositories/{id}", organization_url(call)),
+        "url": repository_url(call, id),
     });
     Ok(Repository {
         organization: call.param("organization").expect("organization").to_owned(),
@@ -382,6 +447,15 @@ fn ancestor(repository: &Repository, old: &str, new: &str) -> bool {
             .and_then(|commit| commit.metadata["parents"][0].as_str());
     }
     false
+}
+
+/// The REST URL of the repository `id` in the call's project.
+pub(crate) fn repository_url(call: &Call<'_>, id: &str) -> String {
+    format!(
+        "{}{}/_apis/git/repositories/{id}",
+        organization_url(call),
+        call.param("projectId").expect("project")
+    )
 }
 
 fn in_scope(repository: &Repository, call: &Call<'_>) -> bool {

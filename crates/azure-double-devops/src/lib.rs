@@ -54,6 +54,60 @@ impl DevOps {
         }
     }
 
+    /// Replaces a project or repository name in the path with its ID, as Azure DevOps accepts
+    /// either, or returns none when the path names neither.
+    fn named_params(&self, call: &Call<'_>) -> Option<Vec<(&'static str, String)>> {
+        let projects = self.projects.named_project_params(call);
+        let call = &Call::new(
+            call.route,
+            projects.as_deref().unwrap_or(call.params),
+            call.request,
+            call.origins,
+            call.gate,
+        );
+        self.named_repository_params(call).or(projects)
+    }
+
+    /// Serves the Git routes. Repository reads see the repositories imported fixtures name, and
+    /// a created repository can't take one of their names.
+    fn handle_git(&self, call: &Call<'_>) -> Response {
+        let imported = if matches!(
+            call.route,
+            "devops.repositories.list" | "devops.repositories.get" | "devops.repositories.create"
+        ) {
+            self.scenarios.repositories(call)
+        } else {
+            Vec::new()
+        };
+        self.git.handle(&self.projects, &imported, call)
+    }
+
+    /// Replaces a repository name in the path with its ID. A segment that names no repository is
+    /// left for the route to report as not found.
+    fn named_repository_params(&self, call: &Call<'_>) -> Option<Vec<(&'static str, String)>> {
+        let index = call
+            .params
+            .iter()
+            .position(|(key, _)| *key == "repositoryId")?;
+        let segment = &call.params[index].1;
+        if self.git.holds(call) || self.scenarios.holds_repository(call) {
+            return None;
+        }
+        let name = percent_encoding::percent_decode_str(segment)
+            .decode_utf8()
+            .ok()?;
+        let id = self
+            .git
+            .id_by_name(call, &name)
+            .or_else(|| self.scenarios.repository_id_by_name(call, &name))?;
+        if id == *segment {
+            return None;
+        }
+        let mut params = call.params.to_vec();
+        params[index].1 = id;
+        Some(params)
+    }
+
     fn handle_projects(&self, call: &Call<'_>) -> Response {
         match call.route {
             "devops.extension.asset" | "devops.extension.rootAsset" => {
@@ -80,7 +134,7 @@ impl DevOps {
         if let Err(response) = protocol::check_version(call) {
             return response;
         }
-        let params = self.projects.named_project_params(call);
+        let params = self.named_params(call);
         let call = &Call::new(
             call.route,
             params.as_deref().unwrap_or(call.params),
@@ -126,7 +180,7 @@ impl DevOps {
             | "devops.pushes.create"
             | "devops.pushes.get"
             | "devops.commits.get"
-            | "devops.items.get" => self.git.handle(&self.projects, call),
+            | "devops.items.get" => self.handle_git(call),
             "devops.pullRequests.create" => match self.git.repository(call) {
                 Ok(repository) => self.scenarios.create(&repository, call),
                 Err(response) => response,
@@ -288,7 +342,7 @@ impl Provider for DevOps {
             "devops.extension.install" => self.extensions.install(call),
             "devops.extension.list" => Ok(self.extensions.list_managed(call)),
             "devops.scenario.show" => self.scenarios.show(call),
-            "devops.scenario.import" => self.scenarios.import(&self.projects, call),
+            "devops.scenario.import" => self.scenarios.import(&self.projects, &self.git, call),
             _ => Err(ManagementError::new(
                 StatusCode::NOT_FOUND,
                 "UnknownOperation",

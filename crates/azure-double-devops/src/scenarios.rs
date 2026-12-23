@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::evidence::{self, Evidence};
-use crate::git::Repository as GitRepository;
+use crate::git::{Git, Repository as GitRepository, repository_url};
 use crate::projects::Projects;
 use crate::protocol::{
     decoded_query, error, identifier, json_response, organization_url, service_time, unsupported,
@@ -173,6 +173,7 @@ impl Scenarios {
     pub(crate) fn import(
         &self,
         projects: &Projects,
+        git: &Git,
         call: &Manage<'_>,
     ) -> Result<Reply, ManagementError> {
         if call.if_match.is_some() {
@@ -250,7 +251,7 @@ impl Scenarios {
         });
         let version = match unchanged {
             Some(item) => item.version,
-            None => self.add(&key, scenario)?,
+            None => self.add(git, &key, scenario)?,
         };
         Ok(Reply::Item(Record {
             fields: json!({ "projectId": project_id, "repositoryId": repository_id, "pullRequestId": pr.id })
@@ -260,27 +261,55 @@ impl Scenarios {
     }
 
     /// Stores a new fixture, unless another repository of its organization holds its pull request
-    /// ID.
-    fn add(&self, key: &str, scenario: Scenario) -> Result<Version, ManagementError> {
+    /// ID, or its repository's name or ID names another repository of its project, compared
+    /// without ASCII case, as Azure DevOps keeps one repository per name.
+    fn add(&self, git: &Git, key: &str, scenario: Scenario) -> Result<Version, ManagementError> {
         let organization = scenario.organization.clone();
         let id = scenario.pull_request["pullRequestId"].clone();
-        let repository = scenario.pull_request["repository"]["id"].clone();
+        let repository = scenario.pull_request["repository"].clone();
+        let (repository_id, name) = (
+            repository["id"].as_str().expect("repository ID"),
+            repository["name"].as_str().expect("repository name"),
+        );
+        let project = scenario.project["id"]
+            .as_str()
+            .expect("project ID")
+            .to_owned();
+        let renamed = |other: &Value| {
+            (other["id"] == repository["id"])
+                != other["name"]
+                    .as_str()
+                    .is_some_and(|other| other.eq_ignore_ascii_case(name))
+        };
+        if git.conflicts((&organization, &project), repository_id, name) {
+            return Err(renamed_error());
+        }
         self.store
             .put_checked(key, scenario, Precondition::Absent, |current| {
-                if current.iter().any(|(_key, item)| {
-                    item.value.organization == organization
-                        && item.value.pull_request["repository"]["id"] != repository
+                let held = || {
+                    current
+                        .iter()
+                        .filter(|(_key, item)| item.value.organization == organization)
+                };
+                if held().any(|(_key, item)| {
+                    item.value.project["id"] == project.as_str()
+                        && renamed(&item.value.pull_request["repository"])
+                }) {
+                    Err(Refusal::Repository)
+                } else if held().any(|(_key, item)| {
+                    item.value.pull_request["repository"]["id"] != repository["id"]
                         && item.value.pull_request["pullRequestId"] == id
                 }) {
-                    Err(())
+                    Err(Refusal::PullRequestId)
                 } else {
                     Ok(())
                 }
             })
             .map_err(|refused| match refused {
-                PutRefused::Check(()) => ManagementError::invalid_input(format!(
+                PutRefused::Check(Refusal::PullRequestId) => ManagementError::invalid_input(format!(
                     "Another repository of this organization holds pull request ID {id}. Use an ID that no other repository holds."
                 )),
+                PutRefused::Check(Refusal::Repository) => renamed_error(),
                 PutRefused::Precondition(_failed) => ManagementError::stale(
                     "The local PR fixture",
                     None,
@@ -436,6 +465,39 @@ impl Scenarios {
             .snapshot()
             .iter()
             .any(|(_key, item)| in_scope(&item.value, call))
+    }
+
+    /// The repositories that imported fixtures name in the call's project, once each.
+    pub(crate) fn repositories(&self, call: &Call<'_>) -> Vec<Value> {
+        let mut repositories: Vec<Value> = Vec::new();
+        for (_key, item) in self.store.snapshot().iter() {
+            let repository = &item.value.pull_request["repository"];
+            if item.value.evidence.is_some()
+                && in_project(&item.value, call)
+                && !repositories
+                    .iter()
+                    .any(|listed| listed["id"] == repository["id"])
+            {
+                let mut repository = repository.clone();
+                let id = repository["id"].as_str().expect("repository ID").to_owned();
+                repository["url"] = json!(repository_url(call, &id));
+                repositories.push(repository);
+            }
+        }
+        repositories
+    }
+
+    /// The ID of the imported repository named `name` in the call's project, compared without
+    /// ASCII case.
+    pub(crate) fn repository_id_by_name(&self, call: &Call<'_>, name: &str) -> Option<String> {
+        self.store.snapshot().iter().find_map(|(_key, item)| {
+            let repository = &item.value.pull_request["repository"];
+            (in_project(&item.value, call)
+                && repository["name"]
+                    .as_str()
+                    .is_some_and(|stored| stored.eq_ignore_ascii_case(name)))
+            .then(|| repository["id"].as_str().expect("repository ID").to_owned())
+        })
     }
 
     /// Reads a pull request by ID within the project, without its repository.
@@ -705,6 +767,20 @@ impl Scenarios {
         scenario.threads.push(thread.clone());
         Ok(thread)
     }
+}
+
+/// Why `add` refuses a fixture.
+enum Refusal {
+    PullRequestId,
+    Repository,
+}
+
+fn renamed_error() -> ManagementError {
+    ManagementError::new(
+        StatusCode::CONFLICT,
+        "RepositoryAlreadyExists",
+        "Another repository of this project has this repository's name or ID. Give each repository one ID and a name no other repository has, compared without case.",
+    )
 }
 
 fn in_scope(scenario: &Scenario, call: &Call<'_>) -> bool {

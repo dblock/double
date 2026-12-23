@@ -328,3 +328,32 @@ test("base64 text and deletion preserve historical files while invalid binary an
   assert.equal((await item(git, id, project, head, path)).content, text);
   assert.equal((await git.getCommit(after, id, project)).treeId, hash("tree", Buffer.alloc(0)));
 });
+
+// A fixture's repository and a created repository share the project's names and IDs, as Azure DevOps
+// keeps one repository for each name without regard to case.
+test("the released client reads a created repository by name and keeps names unique across fixtures", { timeout: 30000 }, async (t) => {
+  const { git, portal, project, id } = await setup(t);
+  const fixture = (repository) => fetch(new URL(`api/management/devops/scenarios/fabrikam/${project}`, portal), {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ scenario: {
+      actor: { id: "author-one", displayName: "Avery Author" }, repository,
+      pullRequest: { pullRequestId: 401, title: "Change", status: "active", targetRefName: main, sourceRefName: feature, reviewers: [] },
+    } }),
+  });
+  for (const name of ["review-demo", "REVIEW-DEMO"]) assert.equal((await git.getRepository(name, project)).id, id);
+  const { commit } = await history(git, "Review-Demo", project);
+  assert.equal((await git.getRefs("review-demo", project, "heads/main"))[0].objectId, commit);
+
+  for (const repository of [{ id: "imported-one", name: "Review-Demo" }, { id, name: "renamed-demo" }]) {
+    const refused = await fixture(repository);
+    assert.equal(refused.status, 409, await refused.text());
+  }
+  // An ID wins over a name: this fixture's ID is another repository's name.
+  const imported = await fixture({ id: "fixture-name", name: "imported-demo" });
+  assert.equal(imported.status, 200, await imported.text());
+  await assert.rejects(git.createRepository({ name: "IMPORTED-DEMO", project: { id: project } }, project), { statusCode: 409 });
+  const named = await git.createRepository({ name: "fixture-name", project: { id: project } }, project);
+  assert.equal((await git.getRepository("fixture-name", project)).name, "imported-demo");
+  assert.equal((await git.getRepository(named.id, project)).name, "fixture-name");
+  assert.deepEqual((await git.getRepositories(project)).map(item => item.name).sort(), ["fixture-name", "imported-demo", "review-demo"]);
+});

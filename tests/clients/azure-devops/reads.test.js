@@ -104,6 +104,21 @@ test("pull request reads accept the specification's spelling of each path", { ti
   assert.equal((await read(`repositories/${demo}/PULLREQUESTS/101?api-version=7.1`)).pullRequestId, 101);
 });
 
+test("the released client reads and lists an imported fixture's repositories by ID or name", { timeout: 30000 }, async t => {
+  const { git, project } = await setup(t);
+  for (const repository of [demo, "repository-1", "REPOSITORY-1"]) {
+    const read = await git.getRepository(repository, name);
+    assert.equal(read.id, demo);
+    assert.equal(read.name, "repository-1");
+    assert.equal(read.project.id, project);
+    assert.match(read.url, new RegExp(`/_apis/git/repositories/${demo}$`));
+  }
+  const listed = await git.getRepositories(name);
+  assert.deepEqual(listed.map(item => item.name).sort(), ["repository-1", "repository-2"]);
+  assert.equal((await git.getPullRequests("repository-1", { status: PullRequestStatus.Active, targetRefName: main }, name)).length, 3);
+  assert.equal(await git.getRepository("repository-9", name), null);
+});
+
 test("a fixture cannot reuse another repository's pull request ID", { timeout: 30000 }, async t => {
   const { git, project, portal } = await setup(t);
   const refused = await load(portal, project, other, 101);

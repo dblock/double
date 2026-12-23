@@ -130,6 +130,7 @@ test("reviewer writes are stateful, scoped and reject invalid batches without pa
   ]) {
     const scenario = structuredClone(fixture);
     scenario.repository.id = repository;
+    if (repository !== repositoryId) scenario.repository.name = "review-demo-two";
     scenario.pullRequest.pullRequestId = number;
     await seed(portal, "fabrikam", project, scenario);
     const untouched = await git.getPullRequest(repository, number, project);
