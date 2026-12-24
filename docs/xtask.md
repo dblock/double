@@ -810,6 +810,10 @@ The [hermetic runs page](hermetic-runs.md) describes the Podman resources, publi
 
 The [Samples workflow](../.github/workflows/samples.yml) runs `infra` and then `test` for each sample in its matrix. The Contoso Expenses sample's tests run its HTTP tests, and its browser tests skip because the image has no browser. A name that isn't in the table in [xtask/src/sample.rs](../xtask/src/sample.rs) is an error that lists the samples.
 
+## cargo xtask sbom
+
+`cargo xtask sbom --output <file>` writes the software bill of materials of a release build of the checkout, as an SPDX 2.3 JSON document. It lists the crates that the static executables of a release link, the portal's npm packages that aren't development dependencies, the Rust standard library, and musl. The [release workflow](releases.md#verify-a-release) attaches it to each release and signs it for a dispatched one.
+
 ## cargo xtask version
 
 This task prints the [build version](releases.md#build-versions) of the checkout: the version that `azure-double --version` prints in the files that [cargo xtask package](#cargo-xtask-package) builds, and that names those files and the image. It reads the version of `azure-double` from `cargo metadata`, `AZURE_DOUBLE_VERSION`, and Git. For a commit that no release tag names, it prints the development version that names the commit:
