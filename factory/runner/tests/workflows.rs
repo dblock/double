@@ -25,7 +25,7 @@ const OFFICIAL_AGENTS: &[(&str, &str)] = &[
     ("select-package", "Linden"),
     ("expose-controls", "Rowan"),
     ("test-client-view", "Ellis"),
-    ("return-result", "Sage"),
+    ("return-result", "Rowan"),
 ];
 
 /// The agent steps of the numbered procedure, in order, with their performers.

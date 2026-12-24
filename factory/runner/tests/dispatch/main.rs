@@ -352,6 +352,10 @@ const TESTS: &[harness::Test] = &[
         shipped::agent_runs_the_step_check_on_its_draft,
     ),
     (
+        "steps_that_commit_go_to_an_agent_with_a_shell",
+        shipped::steps_that_commit_go_to_an_agent_with_a_shell,
+    ),
+    (
         "agent_with_a_shell_gets_the_draft_check",
         shipped::agent_with_a_shell_gets_the_draft_check,
     ),

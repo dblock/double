@@ -1,13 +1,16 @@
 //! The runner with the shipped `prompts` check: a build that committed its work and returned an
 //! empty scenario list is asked once for the list, and the answer that lists it passes. An agent
-//! can check its draft, and a target base with notes after the commit doesn't repeat a step.
+//! can check its draft, and a target base with notes after the commit doesn't repeat a step. Each
+//! shipped step whose prompt commits goes to an agent that can run commands.
 use crate::support::{Scratch, commit_all, head, text};
+use factory_runner::agent;
 use serde_json::{Value, json};
 use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+use yaml_rust2::YamlLoader;
 
 /// The repository this test runs from.
 fn repo() -> PathBuf {
@@ -344,6 +347,11 @@ pub(crate) fn target_base_notes_do_not_repeat_the_crate_step() {
         .find(|line| line.contains(&format!("--step, {step},")))
         .unwrap()
         .trim();
+    // The flow has no official integration, so its check gets none, as a production run outside
+    // the `both` outcome gets it empty, which the check reads as absent.
+    let pair = ", --input, integrate-before-double, \"{input:integrate-before-double}\"";
+    assert!(validation.contains(pair), "{validation}");
+    let validation = validation.replace(pair, "");
     let inputs = production_inputs(&work, step);
     fs::write(
         work.join("flow.yaml"),
@@ -547,6 +555,46 @@ pub(crate) fn agent_runs_the_step_check_on_its_draft() {
     let results = status["results"].as_array().unwrap();
     assert_eq!(results.len(), 1, "{status}");
     assert_eq!(results[0]["passed"], true, "{status}");
+}
+
+/// The command a step prompt gives its agent to commit, the one every factory step commits with.
+const COMMITS: &str = "git -c core.hooksPath= commit";
+
+/// Each shipped agent step whose prompt tells its agent to commit dispatches an agent whose
+/// definition grants `shell`, since an agent without it can't run Git and returns no commit.
+pub(crate) fn steps_that_commit_go_to_an_agent_with_a_shell() {
+    let mut committing = Vec::new();
+    let mut unable = Vec::new();
+    for entry in fs::read_dir(repo().join("factory/workflows")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|extension| extension != "yaml") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        let workflow = &YamlLoader::load_from_str(&text).unwrap()[0];
+        let name = workflow["name"].as_str().unwrap();
+        for step in workflow["steps"].as_vec().unwrap() {
+            let (Some(id), Some(agent)) = (step["id"].as_str(), step["agent"].as_str()) else {
+                continue;
+            };
+            let prompt = repo().join(format!("factory/prompts/{name}/{id}.md"));
+            if !fs::read_to_string(prompt).unwrap().contains(COMMITS) {
+                continue;
+            }
+            committing.push(format!("{name}/{id}"));
+            let file = agent.to_lowercase();
+            let definition =
+                repo().join(format!("factory/com.github.copilot/agents/{file}.agent.md"));
+            if !agent::read(agent, &fs::read_to_string(definition).unwrap()).runs_commands() {
+                unable.push(format!("{name}/{id} dispatches {agent}"));
+            }
+        }
+    }
+    assert!(!committing.is_empty(), "no shipped step prompt commits");
+    assert!(
+        unable.is_empty(),
+        "these steps tell an agent without `shell` to commit: {unable:?}"
+    );
 }
 
 /// The heading of the production prompts' draft check section.

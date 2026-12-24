@@ -12,8 +12,9 @@
 //! outside `crates/`. A run whose operations all use HTTP or such a protocol returns the start
 //! unchanged.
 //!
-//! The checks that read Git run first: the step starts from the target base and returns a
-//! commit that descends from it, leaves the service worktree at that commit with nothing
+//! The checks that read Git run first: the step starts from the target base (under `both`,
+//! from the official integration's commit from contract 39) and returns a commit that descends
+//! from that start, leaves the service worktree at that commit with nothing
 //! uncommitted, changes only the listed crates and the workspace files, keeps every workspace
 //! member and setting except to enroll a listed crate, an `existing` crate declares its
 //! protocol at the start and a `new` one isn't a package there, each listed crate
@@ -204,7 +205,7 @@ fn start(root: &Path, target: &str) -> Result<String, String> {
 
 /// Defects for a reported `base` that isn't the commit `target` names, and for a `commit` that
 /// doesn't descend from `base`.
-fn started(root: &Path, target: &str, base: &str, commit: &str) -> Vec<Defect> {
+pub(crate) fn started(root: &Path, target: &str, base: &str, commit: &str) -> Vec<Defect> {
     let mut defects = Vec::new();
     match start(root, target) {
         Ok(id) if id == base => {}
@@ -260,7 +261,7 @@ fn reported(root: &Path, base: &str, commit: &str, dependencies: &[&Value]) -> V
 /// A defect when the service worktree at `root` isn't at `commit` with nothing uncommitted:
 /// no changed tracked file and no untracked one. The service build starts from the files on
 /// disk, and Cargo reads the workspace from them.
-fn checked_out(root: &Path, commit: &str) -> Option<Defect> {
+pub(crate) fn checked_out(root: &Path, commit: &str) -> Option<Defect> {
     let head = match git(root, &["rev-parse", "HEAD"]) {
         Ok(head) => String::from_utf8_lossy(&head).trim().to_owned(),
         Err(error) => return Some(defect("worktree-unchecked", error)),

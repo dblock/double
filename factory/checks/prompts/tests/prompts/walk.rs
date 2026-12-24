@@ -106,23 +106,38 @@ impl Walk {
         script_acceptance(&tree, 0, &fixture("run-acceptance"));
         package_stand_in(&tree.work());
         let base = commit_all(&tree.work(), "Base");
+        let integration = integrated(&tree.work(), &base, answers);
+        let start = integration.as_deref().unwrap_or(&base);
         let runner = build_runner();
         let mut script = Map::new();
         for step in AGENT_STEPS {
             let given = answers.iter().find(|(name, _)| name == step);
             let mut outputs =
                 given.map_or_else(|| vec![fixture(step)], |(_, outputs)| outputs.clone());
-            if matches!(*step, "build-protocol-crates" | "build-the-fake") {
-                for output in outputs.iter_mut().filter(|output| output.is_object()) {
-                    output["commit"] = json!(base);
-                    output["base"] = json!(base);
+            for output in outputs.iter_mut().filter(|output| output.is_object()) {
+                if matches!(*step, "build-protocol-crates" | "build-the-fake") {
+                    output["commit"] = json!(start);
+                    output["base"] = json!(start);
+                } else if let (true, Some(integration), Some(official)) = (
+                    *step == "publish-results",
+                    &integration,
+                    output.get_mut("official"),
+                ) {
+                    committed_at(official, &base, integration);
                 }
             }
             script.insert((*step).to_owned(), Value::Array(outputs));
         }
         for (step, outputs) in answers {
             if !AGENT_STEPS.contains(step) {
-                script.insert((*step).to_owned(), Value::Array(outputs.clone()));
+                let mut outputs = outputs.clone();
+                if let (Some(integration), true) = (&integration, step.ends_with("/return-result"))
+                {
+                    for output in &mut outputs {
+                        committed_at(output, &base, integration);
+                    }
+                }
+                script.insert((*step).to_owned(), Value::Array(outputs));
             }
         }
         let script_path = tree.write("answers", &Value::Object(script));
@@ -324,9 +339,45 @@ fn package_stand_in(work: &Path) {
     }
 }
 
+/// When `answers` script an official integration, commits the files its returned result lists
+/// in `tests` and `documentation` on `base`, as the integration's last step does, leaves the
+/// worktree at that commit with the target base `main` still at `base`, and returns the commit's
+/// full ID.
+fn integrated(work: &Path, base: &str, answers: &[(&str, Vec<Value>)]) -> Option<String> {
+    let (_, outputs) = answers
+        .iter()
+        .find(|(step, _)| step.ends_with("/return-result"))?;
+    let returned = outputs.iter().find(|output| output.is_object())?;
+    git(work, &["checkout", "--quiet", "--detach", base]);
+    for list in ["tests", "documentation"] {
+        for file in returned[list].as_array().into_iter().flatten() {
+            let file = Path::new(file.as_str().unwrap());
+            let path = work.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut text = fs::read_to_string(&path).unwrap_or_default();
+            // A comment under the page's title, so its sections and lists stay as the docs check
+            // reads them.
+            if file.extension().is_some_and(|extension| extension == "md") {
+                let at = text.find('\n').map_or(text.len(), |end| end + 1);
+                text.insert_str(at, "\n<!-- The official emulator's integration. -->\n");
+            } else {
+                text.push_str("\n// The official emulator's integration.\n");
+            }
+            fs::write(path, text).unwrap();
+        }
+    }
+    Some(commit_all(work, "Integrate the official emulator"))
+}
+
+/// Records `integration`, committed on `base`, as returned official result `result`'s commit.
+fn committed_at(result: &mut Value, base: &str, integration: &str) {
+    result["base"] = json!(base);
+    result["commit"] = json!(integration);
+}
+
 /// Commits everything in `dir`, making it a Git repository first if needed, and returns the
 /// commit's full ID. The identity is set here, so no Git configuration is read or written.
-fn commit_all(dir: &Path, message: &str) -> String {
+pub(crate) fn commit_all(dir: &Path, message: &str) -> String {
     if !dir.join(".git").exists() {
         git(dir, &["init", "--quiet"]);
     }
@@ -338,7 +389,7 @@ fn commit_all(dir: &Path, message: &str) -> String {
     git(dir, &["rev-parse", "HEAD"])
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args([
             "-c",
@@ -850,10 +901,24 @@ pub(crate) fn both_outcome_builds_the_double_after_the_emulator() {
     assert_eq!(walk.steps(), expected);
     for order in walk.orders() {
         let given = order["inputs"].get("integrate-before-double").is_some();
-        let reads = ["write-and-validate-scenarios", "publish-results"]
-            .contains(&order["step"].as_str().unwrap());
+        let reads = [
+            "write-and-validate-scenarios",
+            "build-protocol-crates",
+            "publish-results",
+        ]
+        .contains(&order["step"].as_str().unwrap());
         assert_eq!(given, reads, "{order}");
     }
+    let crates = walk
+        .orders()
+        .into_iter()
+        .find(|order| order["step"] == "build-protocol-crates")
+        .unwrap();
+    let prompt = fs::read_to_string(crates["prompt"].as_str().unwrap()).unwrap();
+    assert!(
+        prompt.contains("start instead from the `commit` in the official implementation's"),
+        "{prompt}"
+    );
 }
 
 /// When the double's scenarios leave out a required scenario the official emulator failed,

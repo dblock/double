@@ -4,7 +4,7 @@
 use crate::{
     late::{BEFORE, DURING, STARTED, retain},
     support::{Checked, ROUTING, Tree, checked, repo},
-    walk::build_runner,
+    walk::{build_runner, commit_all, git},
 };
 use serde_json::{Map, Value, json};
 use std::{
@@ -188,13 +188,22 @@ pub(crate) fn runner_dispatches_each_step_with_its_prompt() {
         )
         .unwrap();
     }
+    // The stand-in commits the integration on the target base, as return-result's agent does.
+    let base = commit_all(&tree.work(), "Base");
+    let mut result = fixture("return-result");
+    integrate(&tree.work(), &result);
+    result["base"] = json!(base);
+    result["commit"] = json!(commit_all(&tree.work(), "Integrate the emulator"));
     let answers: Map<String, Value> = STEPS
         .iter()
-        .map(|step| ((*step).to_owned(), json!([fixture(step)])))
+        .map(|step| match *step {
+            "return-result" => ((*step).to_owned(), json!([result])),
+            _ => ((*step).to_owned(), json!([fixture(step)])),
+        })
         .collect();
     let script = tree.write("answers", &Value::Object(answers));
-    let base = repo().join("factory/fixtures/workflows/official-integration/files/target-base.txt");
-    let mut inputs = vec![format!("target-base={}", base.display())];
+    let target = tree.write_text("target-base", &format!("{base}\n"));
+    let mut inputs = vec![format!("target-base={}", target.display())];
     for name in ["select-scope", "package-decisions", "test-decisions"] {
         inputs.push(format!(
             "{name}={}",
@@ -265,6 +274,121 @@ pub(crate) fn call_step_takes_the_returned_result() {
     let result = fixture("return-result");
     check(&tree, "return-result", &result, &[]).passes("return-result");
     check_call(&tree, &result, &fixture("select-scope")).passes("official-integration");
+}
+
+/// Checks `output` as `step` does under `contract`, with the target base `main`: the service
+/// build's `official-integration` call step with the scope it passes, or the integration's own
+/// `return-result` step with its fixture inputs.
+fn check_committed(tree: &Tree, step: &str, contract: &str, output: &Value) -> Checked {
+    let output = tree.write(step, output);
+    let target = tree.write_text("input-target-base", "main\n");
+    let (workflow, inputs): (&str, &[&str]) = if step == "return-result" {
+        (WORKFLOW, inputs_of(step))
+    } else {
+        ("factory/workflows/service-build.yaml", &["select-scope"])
+    };
+    let mut args: Vec<String> = [
+        "--workflow",
+        workflow,
+        "--step",
+        step,
+        "--contract",
+        contract,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    args.extend(["--output".to_owned(), output.display().to_string()]);
+    for name in inputs {
+        let path = tree.write(&format!("input-{name}"), &fixture(name));
+        args.extend(["--input".to_owned(), (*name).to_owned()]);
+        args.push(path.display().to_string());
+    }
+    args.extend(["--input".to_owned(), "target-base".to_owned()]);
+    args.push(target.display().to_string());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    tree.prompts(&args)
+}
+
+/// Changes each file the returned `result` lists in `tests` and `documentation` in `work`.
+fn integrate(work: &Path, result: &Value) {
+    for list in ["tests", "documentation"] {
+        for file in result[list].as_array().unwrap() {
+            let path = work.join(file.as_str().unwrap());
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut text = fs::read_to_string(&path).unwrap_or_default();
+            text.push_str("\nThe emulator's integration.\n");
+            fs::write(path, text).unwrap();
+        }
+    }
+}
+
+/// From contract 39 `step` takes the integration only as a commit on the target base, with the
+/// worktree at it and nothing uncommitted, since the double builds on that commit. A result that
+/// returns its base as `commit` with the integration left uncommitted, or a commit that leaves
+/// out or deletes a file it lists, fails, and so does a `base` that isn't the target base's commit; under
+/// contract 38 the uncommitted result keeps its passing verdict.
+fn takes_only_a_committed_integration(step: &str) {
+    let tree = tree(&format!("official-committed-{step}"));
+    let work = tree.work();
+    let mut result = fixture("return-result");
+    // The listed files exist on the base, so a commit can delete one.
+    integrate(&work, &result);
+    let base = commit_all(&work, "Base");
+    integrate(&work, &result);
+    result["base"] = json!(base);
+    result["commit"] = json!(base);
+    check_committed(&tree, step, "38", &result).passes(step);
+    let checked = check_committed(&tree, step, "39", &result);
+    checked.names(&format!("{step}: integration-uncommitted: "));
+    checked.names(&format!("{step}: worktree-unchecked: "));
+
+    let documentation = result["documentation"][0].as_str().unwrap().to_owned();
+    git(&work, &["checkout", "--quiet", "-b", "integration"]);
+    git(
+        &work,
+        &["add", "--all", "--", ".", &format!(":!{documentation}")],
+    );
+    git(
+        &work,
+        &["commit", "--quiet", "--no-verify", "--message", "Tests"],
+    );
+    result["commit"] = json!(git(&work, &["rev-parse", "HEAD"]));
+    let checked = check_committed(&tree, step, "39", &result);
+    checked.names(&format!(
+        "{step}: integration-uncommitted: {} doesn't add or change {documentation:?}",
+        result["commit"].as_str().unwrap()
+    ));
+    checked.names(&format!("{step}: worktree-unchecked: "));
+
+    let complete = commit_all(&work, "Integrate the emulator");
+    result["commit"] = json!(complete);
+    check_committed(&tree, step, "39", &result).passes(step);
+    for list in ["tests", "documentation"] {
+        let file = result[list][0].as_str().unwrap().to_owned();
+        git(&work, &["rm", "--quiet", "--", &file]);
+        result["commit"] = json!(commit_all(&work, "Delete a listed file"));
+        check_committed(&tree, step, "39", &result).names(&format!(
+            "{step}: integration-uncommitted: {} doesn't add or change {file:?}",
+            result["commit"].as_str().unwrap()
+        ));
+        git(&work, &["reset", "--quiet", "--hard", &complete]);
+    }
+    result["commit"] = json!(complete);
+    result["base"] = json!("main");
+    check_committed(&tree, step, "39", &result).names(&format!("{step}: base-mismatch: "));
+}
+
+/// The service build's call step takes the official integration only as a commit.
+pub(crate) fn call_step_takes_only_a_committed_integration() {
+    takes_only_a_committed_integration("official-integration");
+}
+
+/// The integration's last step returns it only as a commit, so a result its agent didn't commit
+/// fails that step's own check, which retries the step, before the call step, which has one
+/// attempt, takes it.
+pub(crate) fn return_step_returns_only_a_committed_integration() {
+    takes_only_a_committed_integration("return-result");
 }
 
 /// Each package and controls fixture passes its checks with its inputs: the step fixtures, and

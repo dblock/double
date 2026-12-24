@@ -729,6 +729,10 @@ const TESTS: &[harness::Test] = &[
         protocols::protocol_crate_is_checked_before_cargo_runs,
     ),
     (
+        "protocol_crates_start_from_the_official_integration",
+        protocols::protocol_crates_start_from_the_official_integration,
+    ),
+    (
         "defective_protocol_crate_report_never_runs_cargo",
         protocols::defective_protocol_crate_report_never_runs_cargo,
     ),
@@ -1450,6 +1454,14 @@ const TESTS: &[harness::Test] = &[
     (
         "call_step_takes_the_returned_result",
         official::call_step_takes_the_returned_result,
+    ),
+    (
+        "call_step_takes_only_a_committed_integration",
+        official::call_step_takes_only_a_committed_integration,
+    ),
+    (
+        "return_step_returns_only_a_committed_integration",
+        official::return_step_returns_only_a_committed_integration,
     ),
     ("package_fixtures_pass", official::package_fixtures_pass),
     (

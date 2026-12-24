@@ -26,6 +26,8 @@ portal/extensions/modules/** -text whitespace=cr-at-eol
 # 9af89d8dc6de67777f9d58b78106c8add835ea2b, trailing whitespace included.
 tests/deny-fixtures/advisory-db/** -whitespace
 tests/acceptance/key-vault/*.py text eol=lf
+# The official-integration cases build commits from these files, and their IDs depend on the bytes.
+factory/fixtures/workflows/official-integration/workdir/* -text
 # Generated files keep the bytes their generator writes, so the final newline rule skips them.
 **/packages.lock.json linguist-generated
 tests/deny-fixtures/vendor/**/.cargo-checksum.json linguist-generated

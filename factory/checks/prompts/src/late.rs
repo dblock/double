@@ -631,18 +631,26 @@ pub(crate) fn unlisted(
 /// The files the build's commit changed since the commit it started from, in the repository
 /// at `root`. Renames count as a removal and an addition, so both paths are checked.
 pub(crate) fn changed(root: &Path, base: &str, commit: &str) -> Result<Vec<String>, String> {
-    let output = git(
-        root,
-        &[
-            "-c",
-            "core.quotepath=off",
-            "diff",
-            "--name-only",
-            "--no-renames",
-            &format!("{base}...{commit}"),
-            "--",
-        ],
-    )?;
+    diffed(root, base, commit, &[])
+}
+
+/// The files of [`changed`] that `commit` adds or changes, without the ones it deletes.
+pub(crate) fn kept(root: &Path, base: &str, commit: &str) -> Result<Vec<String>, String> {
+    diffed(root, base, commit, &["--diff-filter=d"])
+}
+
+fn diffed(root: &Path, base: &str, commit: &str, filter: &[&str]) -> Result<Vec<String>, String> {
+    let range = format!("{base}...{commit}");
+    let mut args = vec![
+        "-c",
+        "core.quotepath=off",
+        "diff",
+        "--name-only",
+        "--no-renames",
+    ];
+    args.extend_from_slice(filter);
+    args.extend([range.as_str(), "--"]);
+    let output = git(root, &args)?;
     Ok(String::from_utf8_lossy(&output)
         .lines()
         .filter(|line| !line.is_empty())

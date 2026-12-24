@@ -46,7 +46,7 @@ const DOCS: &str = "factory/fixtures/prompts/service-build/docs";
 pub(crate) const ROUTING: &str = "22";
 
 /// The step contract the production workflow passes, as `--contract` takes it.
-pub(crate) const CONTRACT: &str = "38";
+pub(crate) const CONTRACT: &str = "39";
 
 /// The step contract from which discovery asks scope about a dependency library in scope that
 /// sends no requests, and scope may drop it.

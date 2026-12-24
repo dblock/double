@@ -13,10 +13,10 @@
 //!   described under contract 10. Exit status 2 is a usage or file error.
 //!
 //!   `--contract` names the version of the step contract the workflow's validation asks for.
-//!   The service-build workflow passes `--contract 38` to every step, and the version-update
-//!   workflow `--contract 22`. A validation that passes none is checked under contract 1, which
-//!   holds a step to the base fields and rules and not to the fields and rules a later contract
-//!   adds.
+//!   The service-build and official-integration workflows pass `--contract 39` to every step,
+//!   and the version-update workflow `--contract 22`. A validation that passes none is checked
+//!   under contract 1, which holds a step to the base fields and rules and not to the fields and
+//!   rules a later contract adds.
 //!
 //!   From contract 4, build-the-fake returns `base`, the commit its build started from, and
 //!   every file its commit changed since `base` lies in the paths the registry lists for the
@@ -230,6 +230,15 @@
 //!   clearly; without it, select-scope records only what a workflow from before outcomes routes.
 //!   With the `integrate-before-double` input, the scenarios take over each required scenario the
 //!   official implementation didn't pass, and publish-results reports that result as `official`.
+//!   From contract 39, the official integration's return-result step and the service build's call
+//!   steps take the integration's result only as a commit: with the run's `target-base` as input,
+//!   a result whose `base` isn't the target base's commit fails `base-mismatch`, one whose
+//!   `commit` is its base or doesn't add or change a file it lists in `tests` or `documentation` fails
+//!   `integration-uncommitted`, and one whose service worktree isn't at `commit` with nothing
+//!   uncommitted fails `worktree-unchecked`. Return-result retries such a result, so it doesn't
+//!   reach the call step, which has one attempt. Under the `both` outcome build-protocol-crates
+//!   reads `--input integrate-before-double FILE` and starts from that result's `commit` instead
+//!   of the target base.
 //! - `prompts --run-acceptance --evaluation FILE [--contract N]` runs the `acceptance` check on the image and
 //!   suite the evaluation step recorded, prints the report, and exits with the check's status.
 //! - `prompts --replay-demonstrations --docs FILE --evaluation FILE --acceptance FILE
@@ -360,15 +369,16 @@ pub(crate) fn defect(code: &'static str, detail: impl Into<String>) -> Defect {
 /// check holds the official result's cases, reference answers, and exact numbers.
 pub(crate) const ROUTING: u8 = 22;
 
-/// The newest step contract this check knows, [`credentials::FROM`]. Contract 19 adds
+/// The newest step contract this check knows, [`official::COMMITTED`]. Contract 19 adds
 /// the list of provided operations to discovery's prompt, contract 20 adds the step check to the
 /// prompts of the agent steps, contract 21 registers a new service before its build, contract 22
 /// is [`ROUTING`], contract 25 reads the shared files from the registry, contract 26 requires
 /// the evaluation to name the record of its own package run, contract 27 has the build-the-fake
 /// check build the package and run its tests itself, contract 28 routes a scope client that
 /// sends no requests from discovery back to scope, and contract 38 fails a build that reads
-/// the process environment or holds a credential constant.
-const CURRENT: u8 = credentials::FROM;
+/// the process environment or holds a credential constant, and contract 39 is
+/// [`official::COMMITTED`].
+const CURRENT: u8 = official::COMMITTED;
 
 /// The steps that route back to select-scope and discover-behavior with questions.
 const ASKERS: [&str; 2] = ["write-and-validate-scenarios", "build-the-fake"];
@@ -737,7 +747,7 @@ fn check_step(
             defects.extend(crates::built(
                 &output,
                 input("discover-behavior"),
-                input("target-base").and_then(Value::as_str),
+                official::crates_base(contract, &input),
                 input("select-scope").filter(|_| contract >= 16),
                 &workflow::root(workflow),
                 draft,

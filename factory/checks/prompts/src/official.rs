@@ -2,10 +2,14 @@
 //! against the scope, the pinned package, the command group, the client test, and the decisions
 //! the person running the factory recorded.
 use crate::{
-    Defect, defect,
+    Defect,
+    crates::{checked_out, started},
+    defect,
+    late::{commit_id, kept},
     record::Attempt,
     schema,
     scope::{items, text},
+    workflow,
 };
 use serde_json::Value;
 use std::{
@@ -62,16 +66,110 @@ pub(crate) fn check<'v>(
             }
             defects
         }
-        "return-result" | "official-integration" | "integrate-before-double" => returned(
-            output,
-            scope,
-            package,
-            controls,
-            input("test-client-view").unwrap_or(&none),
-            routing,
-        ),
+        "return-result" | "official-integration" | "integrate-before-double" => {
+            let mut defects = returned(
+                output,
+                scope,
+                package,
+                controls,
+                input("test-client-view").unwrap_or(&none),
+                routing,
+            );
+            if contract >= COMMITTED {
+                let target = input("target-base").and_then(Value::as_str);
+                defects.extend(committed(output, target, &workflow::root(workflow)));
+            }
+            defects
+        }
         _ => Vec::new(),
     })
+}
+
+/// The contract from which the official integration's `return-result` step and the service
+/// build's call steps take the integration only as a commit: the commit the result returns holds
+/// the integration on the target base, and the service worktree sits at it with nothing
+/// uncommitted, so the steps after it build on it. `return-result` retries a result that fails
+/// this, where the call step has one attempt. A run on an earlier contract keeps the verdicts its
+/// check gave.
+pub(crate) const COMMITTED: u8 = 39;
+
+/// The commit build-protocol-crates starts from: from contract 39, under the `both` outcome,
+/// the official integration's commit, which holds the integration on the target base; otherwise
+/// the target base.
+pub(crate) fn crates_base<'v>(
+    contract: u8,
+    input: &dyn Fn(&str) -> Option<&'v Value>,
+) -> Option<&'v str> {
+    match input("integrate-before-double").filter(|_| contract >= COMMITTED) {
+        Some(integrated) => Some(text(integrated, "commit")),
+        None => input("target-base").and_then(Value::as_str),
+    }
+}
+
+/// Defects for a returned result whose `base` isn't the commit `target` names, whose `commit`
+/// doesn't hold the integration on it, or whose integration isn't all in that commit: a
+/// `commit` that is the base, a file in `tests` or `documentation` it doesn't add or change
+/// (such as one it deletes), or a service worktree at `root` that isn't at `commit` with
+/// nothing uncommitted.
+fn committed(output: &Value, target: Option<&str>, root: &Path) -> Vec<Defect> {
+    let base = text(output, "base");
+    let commit = text(output, "commit");
+    // The schema reports a malformed commit; Git is never given one.
+    if !commit_id(commit) {
+        return Vec::new();
+    }
+    let Some(target) = target else {
+        return vec![defect(
+            "target-base-unresolved",
+            format!("the workflow passes no target base, so {base} can't be verified"),
+        )];
+    };
+    let mut defects = Vec::new();
+    if commit_id(base) {
+        defects.extend(started(root, target, base, commit));
+    } else {
+        defects.push(defect(
+            "base-mismatch",
+            format!(
+                "{base} isn't a commit ID: record the full ID of the commit the target base names"
+            ),
+        ));
+    }
+    if base == commit {
+        defects.push(defect(
+            "integration-uncommitted",
+            format!(
+                "the result returns its base {base} as `commit`: commit the integration and \
+                 return that commit"
+            ),
+        ));
+    } else if commit_id(base) {
+        match kept(root, base, commit) {
+            Ok(files) => {
+                let missing: Vec<&str> = ["tests", "documentation"]
+                    .into_iter()
+                    .flat_map(|list| items(output, list))
+                    .filter_map(Value::as_str)
+                    .filter(|file| !files.iter().any(|changed| changed == file))
+                    .collect();
+                if !missing.is_empty() {
+                    defects.push(defect(
+                        "integration-uncommitted",
+                        format!(
+                            "{commit} doesn't add or change {} from {base}: commit every file the \
+                             integration adds or changes",
+                            joined(missing)
+                        ),
+                    ));
+                }
+            }
+            Err(error) => {
+                defects.push(defect("diff-failed", format!("{base}...{commit}: {error}")));
+            }
+        }
+    }
+    defects.extend(checked_out(root, commit));
+    defects
 }
 
 /// A decisions input against `schemas/decisions.schema.json` beside the workflow.

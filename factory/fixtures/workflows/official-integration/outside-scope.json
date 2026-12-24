@@ -11,6 +11,107 @@
   },
   "actions": [
     {
+      "run": {
+        "argv": [
+          "git",
+          "init",
+          "--quiet"
+        ]
+      }
+    },
+    {
+      "run": {
+        "argv": [
+          "git",
+          "config",
+          "core.excludesFile",
+          "untracked"
+        ]
+      }
+    },
+    {
+      "run": {
+        "argv": [
+          "git",
+          "hash-object",
+          "-w",
+          "--no-filters",
+          "integration.txt"
+        ],
+        "stdout": "6bb4cd29e53329dc1da2694c65a8cf1ed5dc3c89"
+      }
+    },
+    {
+      "run": {
+        "argv": [
+          "git",
+          "update-index",
+          "--add",
+          "--cacheinfo",
+          "100644,6bb4cd29e53329dc1da2694c65a8cf1ed5dc3c89,crates/azure-double-appconfig/tests/commands.rs",
+          "--cacheinfo",
+          "100644,6bb4cd29e53329dc1da2694c65a8cf1ed5dc3c89,tests/clients/app-configuration/test_key_values.py",
+          "--cacheinfo",
+          "100644,6bb4cd29e53329dc1da2694c65a8cf1ed5dc3c89,docs/services/app-configuration/README.md"
+        ]
+      }
+    },
+    {
+      "run": {
+        "argv": [
+          "git",
+          "checkout-index",
+          "--all",
+          "--force"
+        ]
+      }
+    },
+    {
+      "run": {
+        "argv": [
+          "git",
+          "write-tree"
+        ],
+        "stdout": "f2d9c32dad7f3b7db00757da6ece4e5f28a8843c"
+      }
+    },
+    {
+      "run": {
+        "argv": [
+          "git",
+          "hash-object",
+          "-t",
+          "commit",
+          "-w",
+          "--no-filters",
+          "base.commit",
+          "integration.commit"
+        ],
+        "stdout": "e5ff6f6a8d2204f4f53fb3e22cf428e502e0fa23\nb6bad7b9ce03ebadcb862bba4772034c82e159bb"
+      }
+    },
+    {
+      "run": {
+        "argv": [
+          "git",
+          "update-ref",
+          "--no-deref",
+          "HEAD",
+          "b6bad7b9ce03ebadcb862bba4772034c82e159bb"
+        ]
+      }
+    },
+    {
+      "run": {
+        "argv": [
+          "git",
+          "update-ref",
+          "refs/heads/main",
+          "e5ff6f6a8d2204f4f53fb3e22cf428e502e0fa23"
+        ]
+      }
+    },
+    {
       "next": {
         "dispatch": {
           "step": "select-package",

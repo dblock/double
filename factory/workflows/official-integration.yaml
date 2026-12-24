@@ -26,7 +26,7 @@ steps:
     agent: Linden
     inputs: [select-scope, package-decisions]
     output_schema: schemas/package.schema.json
-    validation: [prompts, --workflow, factory/workflows/official-integration.yaml, --step, select-package, --output, "{output}", --contract, "22", --input, select-scope, "{input:select-scope}", --input, package-decisions, "{input:package-decisions}"]
+    validation: [prompts, --workflow, factory/workflows/official-integration.yaml, --step, select-package, --output, "{output}", --contract, "39", --input, select-scope, "{input:select-scope}", --input, package-decisions, "{input:package-decisions}"]
     checks: [package]
     transitions:
       success: expose-controls
@@ -46,7 +46,7 @@ steps:
     agent: Rowan
     inputs: [select-package]
     output_schema: schemas/controls.schema.json
-    validation: [prompts, --workflow, factory/workflows/official-integration.yaml, --step, expose-controls, --output, "{output}", --contract, "22", --input, select-package, "{input:select-package}"]
+    validation: [prompts, --workflow, factory/workflows/official-integration.yaml, --step, expose-controls, --output, "{output}", --contract, "39", --input, select-package, "{input:select-package}"]
     checks: [controls]
     transitions: { success: test-client-view, failure: expose-controls }
     limits: { attempts: 3, minutes: 120, spending: 15 }
@@ -61,7 +61,7 @@ steps:
     agent: Ellis
     inputs: [select-scope, select-package, expose-controls, test-decisions]
     output_schema: schemas/client-view.schema.json
-    validation: [prompts, --workflow, factory/workflows/official-integration.yaml, --step, test-client-view, --output, "{output}", --contract, "22", --input, select-scope, "{input:select-scope}", --input, select-package, "{input:select-package}", --input, expose-controls, "{input:expose-controls}", --input, test-decisions, "{input:test-decisions}"]
+    validation: [prompts, --workflow, factory/workflows/official-integration.yaml, --step, test-client-view, --output, "{output}", --contract, "39", --input, select-scope, "{input:select-scope}", --input, select-package, "{input:select-package}", --input, expose-controls, "{input:expose-controls}", --input, test-decisions, "{input:test-decisions}"]
     checks: [acceptance]
     transitions:
       success: return-result
@@ -75,13 +75,16 @@ steps:
 
   # 4. Return to the service build: the command group, tests, documentation, and coverage for
   # the tested version. A required behavior the official implementation lacks makes the result
-  # a gap; it never authorizes building a replacement.
+  # a gap; it never authorizes building a replacement. The step commits the integration on the
+  # target base, so its agent runs Git, and its check fails a result that isn't that commit, with
+  # the worktree at it and nothing uncommitted, so the step retries before the service build
+  # takes the result.
   - id: return-result
     kind: agent
-    agent: Sage
+    agent: Rowan
     inputs: [select-scope, select-package, expose-controls, test-client-view, target-base, versions]
     output_schema: schemas/official-result.schema.json
-    validation: [prompts, --workflow, factory/workflows/official-integration.yaml, --step, return-result, --output, "{output}", --contract, "22", --input, select-scope, "{input:select-scope}", --input, select-package, "{input:select-package}", --input, expose-controls, "{input:expose-controls}", --input, test-client-view, "{input:test-client-view}"]
+    validation: [prompts, --workflow, factory/workflows/official-integration.yaml, --step, return-result, --output, "{output}", --contract, "39", --input, select-scope, "{input:select-scope}", --input, select-package, "{input:select-package}", --input, expose-controls, "{input:expose-controls}", --input, test-client-view, "{input:test-client-view}", --input, target-base, "{input:target-base}"]
     checks: [coverage]
     transitions: { success: complete, failure: return-result }
     limits: { attempts: 2, minutes: 60, spending: 5 }

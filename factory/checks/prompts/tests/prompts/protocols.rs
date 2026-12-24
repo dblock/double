@@ -1559,6 +1559,40 @@ pub(crate) fn protocol_crate_keeps_the_workspace_members() {
     assert_eq!(checked.stderr.lines().count(), 1, "{}", checked.stderr);
 }
 
+/// From contract 39, under the `both` outcome the crates start from the commit the official
+/// integration returned, which holds the integration on the target base, so the double builds on
+/// it: a report that starts from the target base fails `base-mismatch`, as it passed before.
+pub(crate) fn protocol_crates_start_from_the_official_integration() {
+    let step = "build-protocol-crates";
+    let tree = Tree::new("protocols-crate-integration");
+    let base = workspace(&tree, &[]);
+    let work = tree.work();
+    write(
+        &tree,
+        "docs/services/emulator.md",
+        "# The official emulator\n",
+    );
+    let integration = commit(&work, "Integrate the official emulator");
+    let target = json!(base);
+    let official = json!({ "base": base, "commit": integration });
+    let (_, mut http) = adding(&OPERATIONS[0]);
+    http["contract"]["operations"].as_array_mut().unwrap().pop();
+    let inputs = [
+        ("discover-behavior", &http),
+        ("target-base", &target),
+        ("integrate-before-double", &official),
+    ];
+    let from_target = json!({ "base": base, "commit": base, "crates": [] });
+    tree.check_with(step, &from_target, &inputs)
+        .names(&format!("{step}: base-mismatch: "));
+    let from_integration = json!({ "base": integration, "commit": integration, "crates": [] });
+    tree.check_with(step, &from_integration, &inputs)
+        .passes(step);
+    git(&work, &["checkout", "--quiet", &base]);
+    tree.check_under(Some("38"), step, &from_target, &inputs)
+        .passes(step);
+}
+
 /// Cargo runs only for a commit the check has already found in scope and checked out with
 /// nothing uncommitted, from the verified target base: a commit that also changes a file outside
 /// the listed crates, or a report that starts elsewhere, never reaches `cargo`. A changed or untracked file in the worktree fails on every path, the
