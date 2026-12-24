@@ -2,6 +2,9 @@ destinations = ["github", "container"]
 changelog-format = "github-release-notes"
 manifest = "crates/azure-double/Cargo.toml"
 validation = [["cargo", "xtask", "ci"]]
+# The list of third-party code that the files ship, from the release-files job. The release tool
+# attaches it to the GitHub Release, lists it in the inventory, and signs it.
+sbom = "target/sbom/azure-double.spdx.json"
 # The release workflow's build jobs build the release files from the dispatched commit, or for a
 # channel build from the build commit with the build's version. Each job runs
 # cargo xtask artifact-check on its architecture's files. The release-files job merges the
@@ -43,15 +46,17 @@ package-command = [
     exit 1
   fi
   artifact release-files
-  rm -rf target/release-assets
-  mkdir -p target/release-assets
+  artifact sbom
+  rm -rf target/release-assets target/sbom
+  mkdir -p target/release-assets target/sbom
   unzip -q "$download/release-files.zip" -d target/release-assets
+  unzip -q "$download/sbom.zip" -d target/sbom
   ''',
 ]
 # The release job's container can't start Podman, so the build jobs run
 # cargo xtask artifact-check before this job starts. This command checks that the files the
 # release tool selected and retained are those files, for the release version, and no others.
-# The inventory lists every file that the assets glob selected.
+# The inventory lists every file that the assets glob selected, and the SBOM.
 artifact-check-command = [
   "bash",
   "-euo",
@@ -76,7 +81,8 @@ artifact-check-command = [
   listed=$(sed 's/^[0-9a-f]\{64\}  //' SHA256SUMS | sort)
   selected=$(jq --raw-output '.assets[].filename' "azure-double-$version.assets.json" | sort)
   compare "SHA256SUMS lists" "$listed" "$expected"
-  compare "The assets glob selected" "$selected" "$(printf '%s\nSHA256SUMS\n' "$expected" | sort)"
+  compare "The inventory lists" "$selected" \
+    "$(printf '%s\nSHA256SUMS\nazure-double.spdx.json\n' "$expected" | sort)"
   ''',
   "bash",
   "{artifact-directory}",

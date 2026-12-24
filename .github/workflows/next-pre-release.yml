@@ -60,9 +60,12 @@ jobs:
     concurrency:
       group: ${{ needs.check.outputs.builds == 'true' && 'Release-next' || github.run_id }}
       cancel-in-progress: false
-    # The most that any job of release.yml needs. Each of its jobs takes only its own part.
+    # The most that any job of release.yml needs. Each of its jobs takes only its own part. GitHub
+    # rejects the call without the last two, but a next pre-release signs nothing.
     permissions:
       actions: read
       contents: write
       packages: write
+      attestations: write
+      id-token: write
     uses: ./.github/workflows/release.yml
