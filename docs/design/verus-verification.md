@@ -24,7 +24,7 @@ Accepting this design does not approve more targets. Maintainers decide separate
 
 The [checker](../../xtask/src/verus.rs) uses a [proof package](../../crates/azure-double-state/verus/Cargo.toml) that builds the state store's production library. This package is the **root** that Verus checks, distinct from dependencies such as the Verus standard library (`vstd`). The proof relies on Verus, its solver and the library's specifications of Rust operations.
 
-The proposal extends `cargo xtask verus`. The [local check](../local-checks.md#verify-the-state-store-precondition) and the [continuous integration job](../../.github/workflows/ci.yml) still run offline after preparation. Ordinary builds and tests still need neither Verus nor `vstd`.
+The proposal extends `cargo xtask verus`. The [local check](../local-checks.md#verify-the-state-store-precondition) and the [continuous integration job](../../.github/workflows/ci-xtask.yml) still run offline after preparation. Ordinary builds and tests still need neither Verus nor `vstd`.
 
 One list associates each proof package with its production source and the full paths of its executable targets, including the state store decision. The checker compares the list with the packages that opt in through `package.metadata.verus.verify`. An empty list, a missing or unexpected opt-in, a different library source or a failed [dependency check](../dependency-policy.md) stops the run.
 

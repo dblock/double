@@ -204,11 +204,11 @@ pub fn commit_change(profile: &Profile, mixed: bool) -> (String, String) {
     let mut description = DESCRIPTION.to_owned();
     if mixed {
         description.push_str(UNRELATED);
-        let ci = fs::read_to_string(root.join(".github/workflows/ci.yml"))
+        let ci = fs::read_to_string(root.join(".github/workflows/ci-xtask.yml"))
             .expect("missing the CI workflow");
         write(
             root,
-            ".github/workflows/ci.yml",
+            ".github/workflows/ci-xtask.yml",
             &ci.replacen("  ci:\n", "  ci:\n    timeout-minutes: 90\n", 1),
         );
         write(

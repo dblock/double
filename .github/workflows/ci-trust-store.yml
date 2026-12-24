@@ -1,0 +1,70 @@
+name: CI trust store
+
+# The CI workflow calls this one, so its jobs are part of the CI run.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  # The trust store tests change the system trust store, so they run only as root in a disposable
+  # container, and `cargo xtask ci` only compiles them.
+  trust-store-tests:
+    name: Run the trust store tests as root
+    runs-on: ubuntu-24.04
+    env:
+      # Names from the run and the attempt, so the cleanup step removes only this job's.
+      IMAGE: double-trust-store-${{ github.run_id }}-${{ github.run_attempt }}
+      REGISTRY_VOLUME: double-trust-store-registry-${{ github.run_id }}-${{ github.run_attempt }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the dev container image and fetch the locked crates
+        run: |
+          podman pull "$(cat xtask/ci/azure-linux-image)"
+          sh xtask/ci/build-args.sh > "$RUNNER_TEMP/build-args"
+          podman build --pull=never --build-arg-file "$RUNNER_TEMP/build-args" \
+            --build-arg INSTALL_CARGO_DENY=false -f .devcontainer/Containerfile -t "$IMAGE" .devcontainer
+          # The image creates the registry directory as dev, so the volume mounted there is dev's.
+          podman volume create "$REGISTRY_VOLUME"
+          podman run --rm --volume "$REGISTRY_VOLUME:/home/dev/.cargo/registry" \
+            --volume "$PWD:/workspaces/double:ro" --workdir /workspaces/double \
+            "$IMAGE" cargo fetch --locked
+
+      - name: Run the trust store tests as root with external networking disabled
+        timeout-minutes: 30
+        env:
+          SUITE: |
+            # 192.0.2.1 is reserved for documentation, so no real host answers it.
+            if probe=$(bash -c 'exec 3<>/dev/tcp/192.0.2.1/80' 2>&1); then
+              echo "Isolation check failed: the container connected to 192.0.2.1:80."
+              exit 1
+            fi
+            case $probe in
+              *"Network is unreachable"*) echo "Isolation check passed: $probe" ;;
+              *) echo "Isolation check failed: $probe"; exit 1 ;;
+            esac
+            cargo test --locked -p azure-double --features trust-store --test trust_store -- --test-threads=1
+        # Root runs dev's toolchain with dev's crates. The checkout is read-only, so the build
+        # goes to the container's /tmp and is thrown away with it.
+        run: |
+          podman run --rm --network none --user root \
+            --volume "$REGISTRY_VOLUME:/home/dev/.cargo/registry" \
+            --volume "$PWD:/workspaces/double:ro" --workdir /workspaces/double \
+            --env RUSTUP_HOME=/home/dev/.rustup --env CARGO_HOME=/home/dev/.cargo \
+            --env CARGO_TARGET_DIR=/tmp/target --env CARGO_NET_OFFLINE=true \
+            --env CARGO_INCREMENTAL=0 --env CARGO_PROFILE_DEV_DEBUG=0 \
+            "$IMAGE" bash -euo pipefail -c "$SUITE"
+
+      - name: Remove this job's volume and image
+        if: always()
+        run: |
+          if podman volume exists "$REGISTRY_VOLUME"; then podman volume rm --force "$REGISTRY_VOLUME"; fi
+          if podman image exists "$IMAGE"; then podman rmi "$IMAGE"; fi

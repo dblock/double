@@ -1,6 +1,18 @@
 # Continuous integration
 
-GitHub triggers the [CI workflow](../.github/workflows/ci.yml) for pull requests against any branch and for pushes to `main`. Its matrix includes three parallel tasks, each in its own job. [cargo xtask ci](xtask.md#cargo-xtask-ci) runs the standard suite's `tests` and `portal` groups, with `--groups tests,portal`: the build, the tests, the portal assets and the notices. [cargo xtask lint](xtask.md#cargo-xtask-lint) runs the other steps, which report formatting, Clippy, rustdoc, content, coverage and dependency-policy failures without waiting for the tests, so the two jobs don't run the same step. [cargo xtask verus](#state-store-proof) checks the state store's write decision.
+GitHub triggers the [CI workflow](../.github/workflows/ci.yml) for pull requests against any branch and for pushes to `main`. It holds no jobs of its own. It calls one [reusable workflow](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows) for each group of jobs, so one CI run succeeds only when every job passes. The [release workflow](releases.md) relies on that.
+
+| File | Jobs |
+|---|---|
+| [ci-xtask.yml](../.github/workflows/ci-xtask.yml) | `cargo xtask ci`, `cargo xtask lint` and `cargo xtask verus` |
+| [ci-release-artifacts.yml](../.github/workflows/ci-release-artifacts.yml) | The release artifacts, for x86-64 and arm64 |
+| [ci-runtime.yml](../.github/workflows/ci-runtime.yml) | The checks on the engine host |
+| [ci-portal.yml](../.github/workflows/ci-portal.yml) | The built portal pages |
+| [ci-trust-store.yml](../.github/workflows/ci-trust-store.yml) | The trust store tests |
+
+To add a job, add it to one of these files, or add a new `ci-*.yml` file and call it from `ci.yml`.
+
+The matrix in `ci-xtask.yml` includes three parallel tasks, each in its own job. [cargo xtask ci](xtask.md#cargo-xtask-ci) runs the standard suite's `tests` and `portal` groups, with `--groups tests,portal`: the build, the tests, the portal assets and the notices. [cargo xtask lint](xtask.md#cargo-xtask-lint) runs the other steps, which report formatting, Clippy, rustdoc, content, coverage and dependency-policy failures without waiting for the tests, so the two jobs don't run the same step. [cargo xtask verus](#state-store-proof) checks the state store's write decision.
 
 The trigger does not guarantee that every job starts. Runs for the same pull request share a [concurrency group](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency), so a new revision cancels the previous run. Pushes to `main` share a separate group. A new push can replace a waiting run, including its proof job, without canceling the active run.
 

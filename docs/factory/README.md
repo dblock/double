@@ -311,7 +311,7 @@ For example, the [Microsoft Authentication Library for .NET uses instance discov
 
 **Testing is hermetic.** Several worktrees can run checks at the same time, each with its own acceptance container. Each run derives its container and network names, volumes, temporary directories, and state from its run, and chooses its ports at run time. A run never reads, changes, or removes another run's resources, and it never changes host-wide settings. Cleanup removes only what the run created.
 
-**Checks run in parallel.** The [CI workflow](../../.github/workflows/ci.yml) gives each engine-host check its own job, so a pull request waits for the slowest check, not for the sum of all of them. Each job has its own engine host and its own acceptance container, so splitting a check shares nothing between runs. A new check joins the workflow as its own job unless it needs another check's result. A new push to a pull request cancels the run it replaces, which keeps a stack of pull requests from queuing work nobody will read.
+**Checks run in parallel.** The [CI workflow](../../.github/workflows/ci.yml) gives each engine-host check its own job, so a pull request waits for the slowest check, not for the sum of all of them. Each job has its own engine host and its own acceptance container, so splitting a check shares nothing between runs. A new check joins one of the files that the workflow calls as its own job unless it needs another check's result. A new push to a pull request cancels the run it replaces, which keeps a stack of pull requests from queuing work nobody will read.
 
 ## State, ambient conditions, and asynchronous behavior
 

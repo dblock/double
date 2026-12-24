@@ -1,0 +1,51 @@
+name: CI runtime
+
+# The CI workflow calls this one, so its jobs are part of the CI run.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    name: runtime (${{ matrix.entry.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        entry:
+          - { name: cleanup scope, jobs: 4, command: 'DOUBLE_TEST_IMAGE="$LISTENER_IMAGE" cargo test --locked -p xtask --features engine --test hermetic_engine -- --nocapture --test-threads=1' }
+          - { name: acceptance run, jobs: 4, command: 'DOUBLE_TEST_IMAGE="$(cat xtask/ci/azure-linux-image)" cargo test --locked -p xtask --features engine --test ci_runtime -- --nocapture --test-threads=1 "$ACCEPTANCE_TEST"' }
+          - { name: failed check, jobs: 4, command: 'DOUBLE_TEST_IMAGE="$(cat xtask/ci/azure-linux-image)" cargo test --locked -p xtask --features engine --test ci_runtime -- --nocapture --test-threads=1 --exact failed_check_preserves_failure_and_removes_resources' }
+          - { name: failed cleanup, jobs: 4, command: 'DOUBLE_TEST_IMAGE="$(cat xtask/ci/azure-linux-image)" cargo test --locked -p xtask --features engine --test ci_runtime -- --nocapture --test-threads=1 --exact failed_cleanup_makes_a_passing_check_fail' }
+          - { name: concurrent worktrees, jobs: 2, command: 'DOUBLE_TEST_IMAGE="$(cat xtask/ci/azure-linux-image)" cargo test --locked -p xtask --features engine --test ci_concurrent -- --nocapture --test-threads=1' }
+          - { name: dev container CLI, jobs: 4, command: 'node --version && npm ci --prefix xtask/tests/dev-container-cli --no-audit --no-fund && DOUBLE_TEST_DEVCONTAINER_CLI="$PWD/xtask/tests/dev-container-cli/node_modules/.bin/devcontainer" cargo test --locked -p xtask --features engine --test dev_container_cli -- --nocapture' }
+          - { name: input cache, jobs: 4, command: 'DOUBLE_TEST_IMAGE="$(cat xtask/ci/azure-linux-image)" cargo test --locked -p xtask --features engine --test input_cache_engine -- --nocapture --test-threads=1' }
+          - { name: acceptance build image, jobs: 4, command: 'cargo xtask input-cache "$RUNNER_TEMP/double-inputs" crates deny npm system && sh xtask/ci/build-args.sh > "$RUNNER_TEMP/build-args" && podman build --pull=never --build-arg-file "$RUNNER_TEMP/build-args" --build-arg INSTALL_CARGO_DENY=false -f .devcontainer/Containerfile -t localhost/double-acceptance-toolchain .devcontainer && podman build --pull=never --build-arg-file "$RUNNER_TEMP/build-args" -t localhost/acceptance-check-tools -f factory/checks/acceptance/Containerfile factory/checks/acceptance && DOUBLE_INPUT_CACHE="$RUNNER_TEMP/double-inputs" DOUBLE_ACCEPTANCE_TOOLCHAIN_IMAGE=localhost/double-acceptance-toolchain cargo test --locked -p factory-acceptance-check --features engine --test build_image_engine -- --nocapture && podman run --rm --volume "$PWD:/workspaces/double:ro" --workdir /workspaces/double --env CARGO_TARGET_DIR=/tmp/target localhost/double-acceptance-toolchain cargo xtask factory-windows --out-dir /tmp/factory-windows' }
+    env:
+      DOUBLE_TEST_RUNTIME: podman
+      # The cleanup-scope lane runs python3 in its containers, and the Azure Linux core image has none.
+      LISTENER_IMAGE: mcr.microsoft.com/azurelinux/base/python:3.12@sha256:8c6133f05d3247d5a6ae893737dc5a442c56c8315d5e6bdc2a05882696ef7545
+      # One acceptance container may use every processor. Two at once share them, two
+      # compiler jobs each.
+      DOUBLE_CI_BUILD_JOBS: ${{ matrix.entry.jobs }}
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      # The `cargo xtask ci` and `cargo xtask lint` jobs run the whole suite offline on every pull request, so the
+      # acceptance run of a pull request runs one quick step through the isolated run. A push to
+      # `main` runs the whole suite through it.
+      ACCEPTANCE_TEST: ${{ github.event_name == 'pull_request' && 'quick_runtime_acceptance' || 'single_runtime_acceptance' }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pull the pinned scenario images
+        run: |
+          podman pull "$(cat xtask/ci/azure-linux-image)"
+          podman pull "$LISTENER_IMAGE"
+      - name: Run ${{ matrix.entry.name }} on the engine host
+        env:
+          CHECK: ${{ matrix.entry.command }}
+        run: bash -euo pipefail -c "$CHECK"

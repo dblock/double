@@ -185,7 +185,7 @@ pub(super) fn check() -> Result<(), Box<dyn Error>> {
 
 #[cfg(test)]
 mod tests {
-    const WORKFLOW: &str = ".github/workflows/ci.yml";
+    const WORKFLOW: &str = ".github/workflows/ci-portal.yml";
 
     /// The portal job runs the image's checks as four groups side by side. Together the groups
     /// run every command that the image runs by default, so a check added to the image can't go

@@ -1,0 +1,98 @@
+name: CI xtask
+
+# The CI workflow calls this one, so its jobs are part of the CI run.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: cargo xtask ${{ matrix.entry.task }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        entry:
+          # The groups name the suite's steps that the job runs, so the ci and lint jobs don't run the same step. The
+          # state store proof runs no group. Only the portal group needs Node.js and the portal's
+          # packages.
+          - { task: ci, groups: 'tests,portal' }
+          - { task: lint, groups: 'lint' }
+          - { task: verus, groups: '' }
+    env:
+      TASK: ${{ matrix.entry.task }}
+      CI_GROUPS: ${{ matrix.entry.groups }}
+      PORTAL: ${{ contains(matrix.entry.groups, 'portal') }}
+      # The image defines no PATH, so each command as dev sets the whole search path.
+      DEV_PATH: /home/dev/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      # Names from the run, the attempt, and the task, so the cleanup step removes only this job's.
+      PREPARE: double-ci-prepare-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.entry.task }}
+      HOME_VOLUME: double-ci-home-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.entry.task }}
+      IMAGE: double-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.entry.task }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare the toolchain and dependencies in a networked container
+        run: |
+          # The dev home directory, with the toolchain, crates, and checkout, lives in a volume,
+          # so the image saves only the system packages and the dev account.
+          podman volume create "$HOME_VOLUME"
+          podman run --detach --name "$PREPARE" --volume "$HOME_VOLUME:/home/dev" "$(cat xtask/ci/azure-linux-image)" sleep infinity
+          podman exec --interactive --env PORTAL --env CI_TASK="$TASK" "$PREPARE" bash -s system < xtask/ci/prepare.sh
+          podman exec "$PREPARE" bash -euo pipefail -c '
+            useradd --no-create-home --uid 1000 --shell /bin/bash dev
+            chown dev:dev /home/dev
+            install -d -o dev -g dev /home/dev/double'
+          podman cp "$GITHUB_WORKSPACE/." "$PREPARE:/home/dev/double"
+          podman exec "$PREPARE" chown -R dev:dev /home/dev/double
+          podman exec --user dev --workdir /home/dev/double \
+            --env HOME=/home/dev --env PATH="$DEV_PATH" --env PORTAL --env CI_TASK="$TASK" \
+            "$PREPARE" bash xtask/ci/prepare.sh tools
+          podman commit "$PREPARE" "$IMAGE"
+          # sleep ignores SIGTERM as the container's first process, so the default stop
+          # timeout would wait 10 seconds before the kill.
+          podman rm --force --time 0 "$PREPARE"
+
+      - name: Run cargo xtask ${{ matrix.entry.task }} with external networking disabled
+        env:
+          SUITE: |
+            # 192.0.2.1 is reserved for documentation, so no real host answers it.
+            if probe=$(bash -c 'exec 3<>/dev/tcp/192.0.2.1/80' 2>&1); then
+              echo "Isolation check failed: the container connected to 192.0.2.1:80."
+              exit 1
+            fi
+            case $probe in
+              *"Network is unreachable"*) echo "Isolation check passed: $probe" ;;
+              *) echo "Isolation check failed: $probe"; exit 1 ;;
+            esac
+            if [[ $TASK == verus ]]; then
+              export VERUS_Z3_PATH="$HOME/verus-x86-linux/z3"
+              cargo xtask verus
+              # Run every control without repeating the successful proof.
+              cargo test --locked --offline -p xtask --features verus-tests --test verus -- \
+                --exact --skip verus_reports_the_verified_decision
+            else
+              cargo xtask ci --groups "$CI_GROUPS"
+            fi
+        # The build is thrown away, so it keeps no incremental state or debug information, as
+        # in an acceptance run.
+        run: |
+          podman run --rm --pull=never --network none --volume "$HOME_VOLUME:/home/dev" --user dev --workdir /home/dev/double \
+            --env HOME=/home/dev --env PATH="$DEV_PATH" --env CARGO_NET_OFFLINE=true --env TASK --env CI_GROUPS \
+            --env CARGO_INCREMENTAL=0 --env CARGO_PROFILE_DEV_DEBUG=0 \
+            "$IMAGE" bash -euo pipefail -c "$SUITE"
+
+      - name: Remove this job's preparation container, volume, and image
+        if: always()
+        run: |
+          if podman container exists "$PREPARE"; then podman rm --force --time 0 "$PREPARE"; fi
+          if podman volume exists "$HOME_VOLUME"; then podman volume rm --force "$HOME_VOLUME"; fi
+          if podman image exists "$IMAGE"; then podman rmi "$IMAGE"; fi

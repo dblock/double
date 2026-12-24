@@ -315,7 +315,7 @@ fn a_bad_verus_archive_fails_before_extraction() {
 
 #[test]
 fn the_offline_verus_job_propagates_proof_and_control_failures() {
-    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci-xtask.yml")).unwrap();
     let docs = yaml_rust2::YamlLoader::load_from_str(&workflow).unwrap();
     let suite = docs[0]["jobs"]["ci"]["steps"]
         .as_vec()
