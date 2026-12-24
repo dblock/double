@@ -42,6 +42,7 @@ mod rust_files;
 mod rust_modules;
 mod sample;
 mod sample_infra;
+mod sbom;
 #[cfg(test)]
 #[path = "../tests/support/scratch.rs"]
 mod scratch;
@@ -173,6 +174,8 @@ Tasks:
                  leaving portal/dist as it found it either way. It also
                  fails on a stale built file under portal/extensions
   run            Manage one worktree's hermetic run (cargo xtask run for usage)
+  sbom --output <file>
+                 Write the SPDX bill of materials of the release build
   sample <name> build|test|run|infra
                  Build the dev container image of a sample, or build it and
                  run the sample's tests in it with no network, with Podman.
@@ -238,6 +241,7 @@ fn main() -> ExitCode {
             Some("--check") => portal_assets::check(),
             Some(other) => Err(format!("unknown portal-assets option: {other}").into()),
         },
+        Some("sbom") => sbom::run(args),
         Some("run") => args
             .map(OsString::into_string)
             .collect::<Result<Vec<_>, _>>()
@@ -269,6 +273,18 @@ fn workspace_root() -> &'static Path {
 /// The pinned Azure Linux 4 image that `xtask/ci/azure-linux-image` names.
 fn azure_linux_image() -> &'static str {
     include_str!("../ci/azure-linux-image").trim()
+}
+
+/// The Rust version that `toolchain`, the text of `rust-toolchain.toml`, pins.
+fn toolchain_channel(toolchain: &str) -> Result<String, Box<dyn Error>> {
+    let toolchain: toml::Table = toml::from_str(toolchain)
+        .map_err(|error| format!("could not parse rust-toolchain.toml: {error}"))?;
+    let channel = toolchain
+        .get("toolchain")
+        .and_then(|table| table.get("channel"))
+        .and_then(toml::Value::as_str)
+        .ok_or("rust-toolchain.toml has no toolchain.channel")?;
+    Ok(channel.to_owned())
 }
 
 #[expect(

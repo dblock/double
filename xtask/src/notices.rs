@@ -17,6 +17,8 @@
 mod graph;
 mod texts;
 
+pub use graph::Crate;
+
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::ffi::OsString;
@@ -268,6 +270,17 @@ pub fn for_packages(
     })
 }
 
+/// Reads the third-party crates that the shipped builds in `manifest`'s workspace link, after
+/// fetching its locked dependencies.
+///
+/// # Errors
+///
+/// Returns an error when the dependencies can't be fetched or the dependency graph can't be read.
+pub fn read_crates(manifest: &Path) -> Result<Vec<Crate>, Box<dyn Error>> {
+    fetch(manifest)?;
+    Ok(graph::read(manifest, &release::PACKAGES, &release::STATIC_TARGETS)?.crates)
+}
+
 /// Fetches `manifest`'s locked dependencies, so the offline `cargo metadata` and `cargo tree`
 /// reads that follow find every crate already in the Cargo cache.
 fn fetch(manifest: &Path) -> Result<(), Box<dyn Error>> {
@@ -341,7 +354,7 @@ fn generate(manifest: &Path) -> Result<Notices, Box<dyn Error>> {
 /// `packages` and `targets`, and an entry for each crate with its license
 /// texts. Adds a message to `failures` for each crate with no license text.
 fn section(
-    crates: &[graph::Crate],
+    crates: &[Crate],
     overrides: &mut Overrides,
     packages: &[&str],
     targets: &[&str],
