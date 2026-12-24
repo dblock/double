@@ -525,9 +525,10 @@ mod tests {
     use azure_double_ambient::{Randomness, ServiceClock};
     use azure_double_provider::http::{self, Method, StatusCode};
     use azure_double_provider::{
-        Bytes, Call, Gate, Host, Manage, Origins, Provider, Request, Response,
+        Bytes, Call, Gate, Host, MANAGEMENT_PREFIX, Manage, Origins, Provider, Request, Response,
     };
     use serde_json::{Map, Value, json};
+    use yaml_rust2::YamlLoader;
 
     use super::{DevOps, scenarios::Scenarios};
 
@@ -924,5 +925,66 @@ mod tests {
         };
         assert_eq!(error.status, StatusCode::NOT_FOUND);
         assert_eq!(error.code, "UnknownOperation");
+    }
+
+    /// The method and path of each route that the operations page's YAML file lists: the code
+    /// span of each row's `route`, after its table's `prefix`, without the query string.
+    fn documented_routes(yaml: &str) -> Vec<(String, String)> {
+        let mut routes = Vec::new();
+        for document in YamlLoader::load_from_str(yaml).expect("the YAML file parses") {
+            for table in document["tables"]
+                .as_hash()
+                .expect("the file has tables")
+                .values()
+            {
+                let prefix = table["prefix"].as_str().unwrap_or_default();
+                for row in table["rows"].as_vec().expect("a table has rows") {
+                    let route = row["route"].as_str().expect("a row has a route");
+                    let span = route.split('`').nth(1).expect("a route is a code span");
+                    let (method, path) = span.split_once(' ').expect("a method and a path");
+                    let path = path.split_once('?').map_or(path, |(path, _query)| path);
+                    routes.push((method.to_owned(), format!("{prefix}{path}")));
+                }
+            }
+        }
+        routes
+    }
+
+    #[test]
+    fn the_operations_page_lists_each_route_and_only_registered_routes() {
+        let yaml = include_str!("../../../docs/services/azure-devops/operations.yaml");
+        let documented = documented_routes(yaml);
+        let provider = DevOps::new(Randomness::from_seed(1));
+        let routes: Vec<(String, String)> = provider
+            .routes()
+            .iter()
+            .map(|route| (route.method.to_string(), route.path.to_owned()))
+            .collect();
+        let management: Vec<(String, String)> = provider
+            .management()
+            .iter()
+            .map(|operation| {
+                (
+                    operation.method.to_string(),
+                    format!("{MANAGEMENT_PREFIX}{}", operation.path),
+                )
+            })
+            .collect();
+        let missing: Vec<_> = routes
+            .iter()
+            .filter(|route| !documented.contains(route))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "docs/services/azure-devops/operations.yaml has no entry for these registered routes: {missing:?}"
+        );
+        let unknown: Vec<_> = documented
+            .iter()
+            .filter(|route| !routes.contains(route) && !management.contains(route))
+            .collect();
+        assert!(
+            unknown.is_empty(),
+            "docs/services/azure-devops/operations.yaml lists these routes, which DevOps doesn't register: {unknown:?}"
+        );
     }
 }

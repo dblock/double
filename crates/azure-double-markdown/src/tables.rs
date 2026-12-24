@@ -1,8 +1,9 @@
-//! The tables of a Markdown page, with the number of cells each row has as written.
+//! The tables of a Markdown page: the number of cells each row has as written, and the text each
+//! cell shows a reader.
 
-use pulldown_cmark::{Event, Tag};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
-use crate::parser;
+use crate::{options, parser};
 
 /// One table of a page, as GitHub renders it.
 #[derive(Debug, PartialEq, Eq)]
@@ -47,6 +48,41 @@ pub fn tables(text: &str) -> Vec<Table> {
         }
     }
     tables
+}
+
+/// Returns the line, counted from 1, and the text of each table cell of `text`, header cells
+/// included, as a reader sees it rendered.
+///
+/// The text is what remains without the markup: a link's text without its target, a code span's
+/// content, and a character reference as its character. An image, an HTML tag or comment, and a
+/// footnote reference add nothing. A cell that GitHub drops from a row isn't listed.
+#[must_use]
+pub fn cell_texts(text: &str) -> Vec<(usize, String)> {
+    let breaks: Vec<usize> = text.match_indices('\n').map(|(at, _)| at).collect();
+    let mut cells: Vec<(usize, String)> = Vec::new();
+    let mut inside = false;
+    let mut images = 0_usize;
+    // Struck-through text shows without its `~~`.
+    let shown = Parser::new_ext(text, options() | Options::ENABLE_STRIKETHROUGH);
+    for (event, range) in shown.into_offset_iter() {
+        match event {
+            Event::Start(Tag::TableCell) => {
+                let line = breaks.partition_point(|&at| at < range.start) + 1;
+                cells.push((line, String::new()));
+                inside = true;
+            }
+            Event::End(TagEnd::TableCell) => inside = false,
+            Event::Start(Tag::Image { .. }) => images += 1,
+            Event::End(TagEnd::Image) => images = images.saturating_sub(1),
+            Event::Text(shown) | Event::Code(shown) if inside && images == 0 => {
+                if let Some((_, cell)) = cells.last_mut() {
+                    cell.push_str(&shown);
+                }
+            }
+            _ => {}
+        }
+    }
+    cells
 }
 
 /// Counts the cells of a row: one more than its `|` without a backslash right before them,
@@ -120,6 +156,28 @@ mod tests {
             .collect();
 
         assert_eq!(found, [(3, 2, vec![(5, 2)]), (7, 1, vec![(9, 1)])]);
+    }
+
+    #[test]
+    fn a_cell_holds_the_text_a_reader_sees() {
+        let text = "| A | **B** |\n|---|---|\n| [the guide](guide.md#setup \"Title\") | `a\\|b` &amp; <br><!-- note -->![alt](image.png) |\n| ~~old~~ | new |\n";
+
+        assert_eq!(
+            cell_texts(text),
+            [
+                (1, "A".to_owned()),
+                (1, "B".to_owned()),
+                (3, "the guide".to_owned()),
+                (3, "a|b & ".to_owned()),
+                (4, "old".to_owned()),
+                (4, "new".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_table_in_a_code_block_has_no_cells() {
+        assert_eq!(cell_texts("```text\n| A |\n|---|\n| a |\n```\n"), []);
     }
 
     #[test]

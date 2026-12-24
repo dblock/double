@@ -1,6 +1,8 @@
 //! Writes the documentation pages that are generated from their sources, as
 //! `cargo xtask pages`, and finds each page that differs from what its sources
-//! give, for `cargo xtask pages --check` and `cargo xtask lint-content`.
+//! give, for `cargo xtask pages --check` and `cargo xtask lint-content`. The
+//! pages are each page in `PAGES` and each service page with tables from a
+//! YAML file, which `crate::operations` writes.
 
 use std::error::Error;
 use std::ffi::OsString;
@@ -43,17 +45,18 @@ pub(crate) fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dy
         _ => return Err(USAGE.into()),
     };
     if !check {
-        return write(&root, PAGES, &mut io::stdout());
+        write(&root, PAGES, &mut io::stdout())?;
+        return crate::operations::write(&root, &mut io::stdout());
     }
-    let stale = stale(&root, PAGES)?;
-    if stale.is_empty() {
-        writeln!(io::stdout(), "The generated pages are current.")?;
-        return Ok(());
-    }
-    let lines: Vec<String> = stale
+    let mut lines: Vec<String> = stale(&root, PAGES)?
         .iter()
         .map(|(path, reason)| format!("{path}: {reason}"))
         .collect();
+    lines.extend(crate::operations::stale(&root)?);
+    if lines.is_empty() {
+        writeln!(io::stdout(), "The generated pages are current.")?;
+        return Ok(());
+    }
     Err(lines.join("\n").into())
 }
 

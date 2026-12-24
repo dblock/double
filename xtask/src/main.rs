@@ -24,6 +24,7 @@ mod lint_fixtures;
 mod lint_map;
 mod moment;
 mod notices;
+mod operations;
 mod package;
 mod pages;
 mod portal_assets;
@@ -142,9 +143,10 @@ Tasks:
   pages [--check] [<root>]
                  Write each documentation page that is generated from its
                  sources, such as docs/client-endpoints.md from
-                 tests/acceptance/client-endpoints/cases.json. --check, and
-                 lint-content, fail on a page that differs from what its
-                 sources give
+                 tests/acceptance/client-endpoints/cases.json, and each
+                 table that a service page takes from the YAML file beside
+                 it. --check, and lint-content, fail on a page that differs
+                 from what its sources give
   portal-assets  Build the static portal in portal/dist. --check builds it
                  and fails naming any file it adds, removes, or changes,
                  leaving portal/dist as it found it either way

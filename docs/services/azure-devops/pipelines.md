@@ -56,4 +56,4 @@ await build.addBuildTag(project, run.id, "merge-validated");
 
 A build keeps each tag once. A tag of only white space, or one that isn't UTF-8 once percent-decoded, returns `400`.
 
-The [operation coverage](operations.md#pipelines-and-build-tags) lists the routes, the refused inputs, and the choices Azure Double makes without a published source.
+The [operation coverage](operations.md#pipelines-and-build-tags) lists the routes and the choices Azure Double makes without a published source. Each route's entry in [operations.yaml](operations.yaml) lists its refused inputs.

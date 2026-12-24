@@ -1,4 +1,4 @@
-//! Reads a Markdown page for the checks that follow links between pages.
+//! Reads a Markdown page for the checks that follow links between pages or check its tables.
 //!
 //! The page is read as `CommonMark` as `pulldown-cmark` implements it, with GitHub's tables and
 //! footnotes turned on and heading attributes off; a heading's anchor then follows GitHub's slug
@@ -10,7 +10,8 @@
 //! fragment the same way.
 //! [`outside_code`], [`lines`], and [`without_code`] say which text of a page is prose rather
 //! than code, and [`definition`] reads the target of a link reference definition. [`tables`]
-//! finds a page's tables and counts the cells of each row as written.
+//! finds a page's tables and counts the cells of each row as written, and [`cell_texts`] gives the
+//! text that each table cell shows.
 //!
 //! The crate's tests establish which anchors a page has in these cases, and the crate claims
 //! nothing beyond them; GitHub's own renderer can read unusual Markdown differently:
@@ -91,11 +92,15 @@ mod tables;
 pub use anchors::{anchors, definition};
 pub use lines::{lines, outside_code, without_code};
 pub use percent::{decoded, names};
-pub use tables::{Table, tables};
+pub use tables::{Table, cell_texts, tables};
 
 /// Returns the events of `text` read as `CommonMark` with GitHub's tables and
 /// footnotes, as the evidence check reads a description.
 fn parser(text: &str) -> pulldown_cmark::Parser<'_> {
+    pulldown_cmark::Parser::new_ext(text, options())
+}
+
+fn options() -> pulldown_cmark::Options {
     use pulldown_cmark::Options;
-    pulldown_cmark::Parser::new_ext(text, Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES)
+    Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES
 }

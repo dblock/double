@@ -30,5 +30,8 @@ serde_json = { workspace = true }
 time = { workspace = true, features = ["formatting", "parsing"] }
 zip = { workspace = true }
 
+[dev-dependencies]
+yaml-rust2 = { workspace = true }
+
 [lints]
 workspace = true

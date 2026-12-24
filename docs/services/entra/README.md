@@ -2,6 +2,22 @@
 
 Use the local [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/fundamentals/whatis) authority for authorization-code sign-in, application tokens, refresh, discovery, and sign-out. This emulator is for development and testing only. Never enter real credentials.
 
+## Status labels
+
+Each row's details in [README.yaml](README.yaml) say more about its status.
+
+<!-- table:statuses:start -->
+| Status | Meaning |
+| --- | --- |
+| served | The authority serves the route. |
+| unsupported | The route returns `unsupported_operation`. |
+| passed | A released-client run passed; CI doesn't run it. |
+| tested | Automated tests in this repository check the behavior. |
+| test-setting | Passes only with a test-environment setting, outside the application's code. |
+| gap | Needs app code that turns off instance discovery and authority validation. |
+| open | Validation is open; its expected result isn't replaced with a guess. |
+<!-- table:statuses:end -->
+
 ## Configure the authority
 
 1. Start `azure-double start --authority-origin https://localhost:18443 --output json`. Read `endpoints.authority` and `endpoints.portal` from its output.
@@ -44,23 +60,25 @@ The [authorization-code flow](https://learn.microsoft.com/en-us/entra/identity-p
 
 The v2.0 discovery documents for a tenant, `organizations`, and `common` list `client_secret_post` and `private_key_jwt` in `token_endpoint_auth_methods_supported`. Use `private_key_jwt` with an assertion signed by a certificate registered for the client. This field lists only authentication methods. For the `client_credentials` grant, use a tenant-specific endpoint.
 
-| Method and path | Behavior |
-|---|---|
-| `GET /{tenant}/v2.0/.well-known/openid-configuration` | Returns the tenant issuer and local endpoints, with code, query, form_post, S256, and RS256 support |
-| `GET /{tenant}/discovery/v2.0/keys` | Returns the tenant's active RSA public key with `kid`, `n`, and `e` |
-| `GET /organizations/v2.0/.well-known/openid-configuration` | Returns tenant-independent metadata for `organizations` or `common`: issuer `{authority}/{tenantid}/v2.0` with the literal `{tenantid}` template, and endpoints under the same selector |
-| `GET /organizations/discovery/v2.0/keys` | Returns every imported tenant's signing key for `organizations` or `common`. Each key's `issuer` names its own tenant's v2.0 issuer |
-| `GET /{tenant}/oauth2/v2.0/authorize` | Checks the application, registered callback, and S256 request; displays sign-in controls unless a local session exists |
-| `POST /{tenant}/oauth2/v2.0/authorize` | Authenticates the imported member or guest, checks delegated consent, and returns a recorded code through query or form_post |
-| `POST /{tenant}/oauth2/v2.0/token` | Authenticates confidential clients on every grant; serves authorization_code, refresh_token, and client_credentials |
-| `GET /{tenant}/oauth2/v2.0/logout` | Ends the local session and returns to a registered callback with the original state, without requiring client_id |
-| `GET` and `POST /organizations/oauth2/v2.0/authorize` | For `organizations` or `common`: signs the member in at the home tenant that the sign-in name's domain names, and returns a code bound to that tenant. A local session from any tenant signs in without the form |
-| `POST /organizations/oauth2/v2.0/token` | For `organizations` or `common`: authenticates the client against the tenant that registers it, then redeems a code or refresh token at the signed-in user's home tenant |
-| `GET /organizations/oauth2/v2.0/logout` | For `organizations` or `common`: ends the local session in whichever tenant it signed in |
-| `GET /common/discovery/instance` | For api-version 1.0 or 1.1, when `authorization_endpoint` names this authority (with or without its port) or `https://login.microsoftonline.com`: returns the configured authority's metadata address, v2.0 for `/{tenant}/oauth2/v2.0/authorize` and v1.0 for `/{tenant}/oauth2/authorize`, and its host as the only alias. Another instance returns `invalid_instance` with AADSTS50049, and any other request returns `invalid_request` with AADSTS50050 |
-| <a id="v1-discovery"></a>`GET /{tenant}/.well-known/openid-configuration` | Returns the tenant's v1.0 metadata: issuer `https://sts.windows.net/{tenant-id}/` under the default, or `https://sts.<suffix>/{tenant-id}/` under Azure Double's own cloud, and the same signing keys as v2.0 |
-| `GET /{tenant}/discovery/keys` | Returns the same RSA public key as the v2.0 keys route |
-| `GET` and `POST /{tenant}/oauth2/authorize`, `POST /{tenant}/oauth2/token` | Listed in the v1.0 metadata; return `unsupported_operation`. Clients use the v2.0 endpoints |
+<!-- table:routes:start -->
+| Method and path | Summary | Status | Details |
+| --- | --- | --- | --- |
+| `GET /{tenant}/v2.0/.well-known/openid-configuration` | Returns the tenant's v2.0 issuer and local endpoints. | served | [Details](README.yaml#L35) |
+| `GET /{tenant}/discovery/v2.0/keys` | Returns the tenant's active RSA public key. | served | [Details](README.yaml#L39) |
+| `GET /organizations/v2.0/.well-known/openid-configuration` | Returns tenant-independent metadata with the `{tenantid}` issuer template. | served | [Details](README.yaml#L43) |
+| `GET /organizations/discovery/v2.0/keys` | Returns every imported tenant's signing key with its issuer. | served | [Details](README.yaml#L47) |
+| `GET /{tenant}/oauth2/v2.0/authorize` | Checks the request and shows sign-in controls unless a session exists. | served | [Details](README.yaml#L51) |
+| `POST /{tenant}/oauth2/v2.0/authorize` | Signs in the member or guest and returns a code. | served | [Details](README.yaml#L55) |
+| `POST /{tenant}/oauth2/v2.0/token` | Serves the authorization code, refresh token and client credentials grants. | served | [Details](README.yaml#L59) |
+| `GET /{tenant}/oauth2/v2.0/logout` | Ends the local session and returns to a registered callback. | served | [Details](README.yaml#L63) |
+| `GET` and `POST /organizations/oauth2/v2.0/authorize` | Signs the member in at the home tenant of the sign-in name's domain. | served | [Details](README.yaml#L67) |
+| `POST /organizations/oauth2/v2.0/token` | Redeems a code or refresh token at the user's home tenant. | served | [Details](README.yaml#L71) |
+| `GET /organizations/oauth2/v2.0/logout` | Ends the local session in whichever tenant it signed in. | served | [Details](README.yaml#L75) |
+| `GET /common/discovery/instance` | Answers instance discovery for this authority or `login.microsoftonline.com`. | served | [Details](README.yaml#L79) |
+| <a id="v1-discovery"></a>`GET /{tenant}/.well-known/openid-configuration` | Returns v1.0 metadata, issuer `https://sts.windows.net/{tenant-id}/` by default. | served | [Details](README.yaml#L83) |
+| `GET /{tenant}/discovery/keys` | Returns the same RSA public key as the v2.0 keys route. | served | [Details](README.yaml#L87) |
+| `GET` and `POST /{tenant}/oauth2/authorize`, `POST /{tenant}/oauth2/token` | Listed in the v1.0 metadata; clients use the v2.0 endpoints. | unsupported | [Details](README.yaml#L91) |
+<!-- table:routes:end -->
 
 Every address in the metadata documents and in an instance discovery answer starts with the authority's origin from the startup output, with its port, such as `https://localhost:7402/`. The v1.0 issuer is the one exception.
 
@@ -166,17 +184,19 @@ MSAL for Python with its documented options, Azure Identity for Python and .NET,
 
 The Rust fixtures exercise local endpoints. Separate browser runs use [Microsoft.Identity.Web 4.18.0](https://www.nuget.org/packages/Microsoft.Identity.Web/4.18.0) and [MSAL.NET 4.90.1](https://www.nuget.org/packages/Microsoft.Identity.Client/4.90.1) with a tenant-specific authority. These runs check the [local shortcut](#local-sign-in) and the application's return from sign-in. They don't test Microsoft Entra ID's sign-in page or Microsoft Graph access.
 
-| Scenario | Local check |
-|---|---|
-| Member selection with the released clients | Passed. One selection returned the browser to the application (HTTP 302). The application [redeemed the authorization code](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow) (HTTP 200) and showed its signed-in home page. |
-| [Guest selection](https://learn.microsoft.com/en-us/entra/external-id/user-properties) with the released clients | Passed. One selection returned the browser to the application (HTTP 302) and redemption succeeded (HTTP 200). A separate observer verified the home account's object and tenant IDs, the inviting tenant's guest object and tenant IDs, and both issuers. |
-| [Guest account picker](../../../crates/azure-double/tests/entra_tenancy.rs) | The HTTP tests submit the local picker, compare `client_info` on the callback and code redemption with the home account, and verify the inviting tenant's token claims and the ID token's `idp`. They also check a mismatched home tenant and the home member choice at both aliases. |
-| Unregistered redirect URI ([browser](../../../portal/tests/management/signin.test.mjs), [HTTP](../../../crates/azure-double/tests/entra_tenancy.rs)) | An authorization request's `redirect_uri` [must exactly match a registered redirect URI](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow#request-an-authorization-code). The browser test, in Edge 159.0.4402.55, opens the request at the tenant endpoint and gets the HTTP 400 page with an alert, focus on the heading, and no request to the callback. It retries with the registered address and checks that the original state returns once. The HTTP tests check the page and the JSON `invalid_request` response at `organizations` and `common`. They also send a GET with `Sec-Fetch-Dest: empty` and a form POST with `Sec-Fetch-Dest: document`, and check that both still receive HTTP 400 JSON. |
-| [Instance discovery with released MSAL for Python 1.40.0](../../../tests/acceptance/entra/instance_discovery.py) | Passed in an Azure Linux 4 container with only the loopback interface. With `instance_discovery` set to the authority's discovery address, MSAL asked Azure Double (HTTP 200), read the metadata (HTTP 200) and got a token (HTTP 200). With the same address and an authority on another host, Azure Double answered `invalid_instance` (HTTP 400) and MSAL refused the authority. With default instance discovery, MSAL tried only `login.microsoftonline.com` and failed to connect, and Azure Double received no request. With a wrong client secret, Azure Double refused the token request (HTTP 401), and MSAL then raised a connection error for `login.microsoftonline.com`. |
-| [Sign-in to Azure Double's own cloud with released MSAL for Python 1.40.0](../../../tests/acceptance/entra/own_cloud_sign_in.py) | Passed in an Azure Linux 4 container with only the loopback interface, with `--addressing named --name-suffix team.localhost`. An unmodified `ConfidentialClientApplication` asked for `User.Read` through `initiate_auth_code_flow`, the script posted the member's password to the address MSAL built, and `acquire_token_by_auth_code_flow` redeemed the code. `acquire_token_silent` with `force_refresh=True` then redeemed the cached refresh token. Both access tokens were v1.0 tokens for `https://graph.team.localhost` from `https://sts.team.localhost/{tenant-id}/`, and Microsoft Graph returned the member for each. |
-| [v1.0 issuer and bare scope in both setups](../../../crates/azure-double/tests/addressing.rs) | The HTTP tests sign in for `User.Read offline_access` and refresh for `User.Read` under the default and under Azure Double's own cloud, and check each token's `ver`, `aud` and `iss` and Microsoft Graph's answer. They also check that Resource Manager and Key Vault accept a v1.0 token from `sts.<suffix>`. |
-| ⚠️ [Azure CLI 2.94.1 with `AZURE_CORE_INSTANCE_DISCOVERY=false`](../../../crates/azure-double/tests/cloud_register.rs) | The test signs the Azure CLI in at the registered authority with this setting in its environment and reads a subscription. It builds only with the `engine` feature and runs outside `cargo xtask ci`: `cargo test --locked -p azure-double --features engine --test cloud_register`. A setting in the test environment, outside the code, so acceptable; it turns off instance discovery and authority validation, as [Instance discovery](#instance-discovery) shows, and [#389](https://github.com/Azure/double/issues/389) reviews it. |
-| ⚠️ MSAL for Python 1.40.0 with its documented options, Azure Identity for Python 1.27.1 and Azure Identity for .NET, and MSAL.NET 4.93.0 | Gap. Each reaches the authority only if the application's code turns off instance discovery and authority validation, which Azure Double doesn't ask for, as [Differences from Azure](#differences-from-azure) lists. |
+<!-- table:local-coverage:start -->
+| Scenario | Summary | Status | Details |
+| --- | --- | --- | --- |
+| Member selection with the released clients | Selecting a member signed in, and the application redeemed the code. | passed | [Details](README.yaml#L98) |
+| [Guest selection](https://learn.microsoft.com/en-us/entra/external-id/user-properties) with the released clients | Selecting a guest signed in, and an observer verified the IDs and issuers. | passed | [Details](README.yaml#L102) |
+| [Guest account picker](../../../crates/azure-double/tests/entra_tenancy.rs) | HTTP tests check the picker, `client_info` and the inviting tenant's claims. | tested | [Details](README.yaml#L106) |
+| Unregistered redirect URI ([browser](../../../portal/tests/management/signin.test.mjs), [HTTP](../../../crates/azure-double/tests/entra_tenancy.rs)) | An unregistered `redirect_uri` gets HTTP 400 and never reaches the callback. | tested | [Details](README.yaml#L110) |
+| [Instance discovery with released MSAL for Python 1.40.0](../../../tests/acceptance/entra/instance_discovery.py) | MSAL validated the authority through its discovery address. | passed | [Details](README.yaml#L114) |
+| [Sign-in to Azure Double's own cloud with released MSAL for Python 1.40.0](../../../tests/acceptance/entra/own_cloud_sign_in.py) | MSAL signed in and refreshed under `--addressing named`. | passed | [Details](README.yaml#L118) |
+| [v1.0 issuer and bare scope in both setups](../../../crates/azure-double/tests/addressing.rs) | HTTP tests check v1.0 tokens under the default cloud and Azure Double's own. | tested | [Details](README.yaml#L122) |
+| [Azure CLI 2.94.1 with `AZURE_CORE_INSTANCE_DISCOVERY=false`](../../../crates/azure-double/tests/cloud_register.rs) | The Azure CLI signs in with instance discovery turned off. | test-setting | [Details](README.yaml#L126) |
+| MSAL for Python 1.40.0 (documented options), Azure Identity, MSAL.NET 4.93.0 | Each needs code that turns off instance discovery. | gap | [Details](README.yaml#L130) |
+<!-- table:local-coverage:end -->
 
 To run the instance discovery test, start an Azure Linux 4 container with only the loopback interface, `azure-double` on `PATH`, and the packages in [requirements.txt](../../../tests/acceptance/entra/requirements.txt) installed from your package index, then run `python3 tests/acceptance/entra/instance_discovery.py`. It starts Azure Double with an HTTPS authority and a generated tenant and secret, and prints no token. Run `python3 tests/acceptance/entra/own_cloud_sign_in.py` the same way for the sign-in to Azure Double's own cloud.
 
@@ -196,12 +216,14 @@ The [certificate client cases](#certificate-client-credentials) check applicatio
 
 These scenarios retain open validation. Their expected results are not replaced with guessed behavior.
 
-| Scenario | Open validation and source |
-|---|---|
-| `common-and-organizations-issuer-validation` | `local-issuer-template-acceptance`: the tenant-independent metadata and keys validate each tenant's tokens through `AadIssuerValidator` and `EnableAadSigningKeyIssuerValidation`, as [Validate the issuer](https://learn.microsoft.com/en-us/entra/identity-platform/access-tokens#validate-the-issuer) describes. Member sign-in and code redemption under `common` and `organizations` pass the HTTP regression tests. The scenario's member sign-in through the released clients hasn't run in the acceptance suite, so it remains open. |
-| `native-client-certificate-compatibility` | `certificate-wire-compatibility`: released MSAL.NET 4.90.0 and 4.90.1 assertions, in the PS256 `x5t#S256` and RS256 `x5t` forms with string `nbf` and `exp` and with or without `x5c`, authenticate client credentials and Microsoft.Identity.Web code redemption. Certificate authentication on refresh, and whether Microsoft Entra ID accepts RS256, remain open. [MSAL's native assertion representation](https://github.com/AzureAD/microsoft-authentication-library-for-dotnet/blob/c34d5b49f88808479661267d142ae3ff02d6027f/src/client/Microsoft.Identity.Client/Internal/JsonWebToken.cs) defines the forms. |
-| `refresh-id-token-format` | `refresh-id-token-signing`: the scenario records conflicting [refresh-response](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow#refresh-the-access-token) and ID-token documentation, with no matching reference recording. |
-| `unknown-signing-key-refresh` | `unknown-kid-recovery`: recoverability and the rollover control remain open in the [pinned validator analysis](https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/blob/8b16f418b3d587416d293e9ba34c5d310781cdb3/src/Microsoft.IdentityModel.JsonWebTokens/JsonWebTokenHandler.ValidateToken.cs). |
+<!-- table:not-implemented:start -->
+| Scenario | Summary | Status | Details |
+| --- | --- | --- | --- |
+| `common-and-organizations-issuer-validation` | Member sign-in through the released clients hasn't run in the acceptance suite. | open | [Details](README.yaml#L138) |
+| `native-client-certificate-compatibility` | Certificate authentication on refresh and RS256 acceptance are open. | open | [Details](README.yaml#L142) |
+| `refresh-id-token-format` | The refresh response and ID-token documentation conflict. | open | [Details](README.yaml#L146) |
+| `unknown-signing-key-refresh` | Recovery from an unknown signing key, and the rollover control, are open. | open | [Details](README.yaml#L150) |
+<!-- table:not-implemented:end -->
 
 The shared directory has no `signInSessionsValidFromDateTime`, `wids`, or directory-role source, so refresh revocation through that timestamp is unsupported. The directory imports and checks an application's `federatedIdentityCredentials`, but the token endpoint doesn't accept a federated client assertion. Logout ends a browser session; it does not revoke refresh tokens. A `claims` parameter that only declares client capabilities, `{"access_token":{"xms_cc":{"values":[...]}}}`, is accepted on authorize and token requests, as the [claims challenge guide](https://learn.microsoft.com/en-us/entra/identity-platform/claims-challenge#client-capabilities) describes. MSAL sends that object whenever an application sets client capabilities, and Azure.Identity sets `CP1` when a caller enables continuous access evaluation. The authority doesn't issue the `xms_cc` optional claim or continuous access evaluation tokens, so the tokens are the same as without the declaration. Any other `claims` request, including a claims challenge, returns an explicit unsupported-operation error. The shared directory holds no personal Microsoft accounts, so `consumers` returns an unsupported-operation error. The v1.0 tenant-independent metadata, keys, and endpoints are also unsupported.
 

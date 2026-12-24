@@ -1,0 +1,588 @@
+# The rows of the tables in operations.md. That page is written by hand, except for each table
+# between `<!-- table:<name>:start -->` and `<!-- table:<name>:end -->`, which `cargo xtask pages`
+# writes from this file. Edit the rows here and run the task. A row's fields:
+#
+#   route         The method and path the provider registers, after the table's `prefix`. A unit
+#                 test in crates/azure-double-devops checks that each route here is registered and
+#                 that each registered Azure DevOps route is here.
+#   summary       One line for the page's table.
+#   status        A label from `statuses` below.
+#   behavior      What Azure Double does, with links to the Microsoft reference.
+#   status_notes  The full status: how the route is tested and what is unresolved.
+#   evidence      The suites and tests that exercise the route.
+#
+# The page shows each row's route, summary and status, and links here for the rest. See
+# docs/xtask.md#tables-from-yaml-files for the format.
+statuses:
+  - label: client-tested
+    meaning: A suite drives the route through the released `azure-devops-node-api` 17.0.2.
+  - label: synthetic
+    meaning: Tests send synthetic requests rather than a released client's.
+  - label: stock-git
+    meaning: Tests drive the route with stock Git.
+tables:
+  discovery:
+    item: Route
+    rows:
+      - route: '`OPTIONS /{organization}/_apis/Location`'
+        summary: Advertises resource-area discovery.
+        status: client-tested
+        behavior: Advertise the resource-area discovery route; the released client's `LocationsApi.js` and `VsoClient.js` describe discovery
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Project suite](../../../tests/clients/azure-devops/projects.test.js)'
+      - route: '`GET /{organization}/_apis/resourceAreas`'
+        summary: Lists the Core, Git, Policy, Pipelines and Build resource areas.
+        status: client-tested
+        behavior: Return the Core, Git, Policy, Pipelines, and Build resource areas at this instance's local organization URL; [Microsoft's resource-area client source](https://github.com/microsoft/azure-devops-node-api/blob/cdf57a1407df00ed9465eeaed6c90c7777b74bb1/api/LocationsApi.ts#L252-L292)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Project suite](../../../tests/clients/azure-devops/projects.test.js)'
+      - route: '`OPTIONS /{organization}/_apis/core`'
+        summary: Advertises the projects route.
+        status: client-tested
+        behavior: Advertise the projects route; the released client's `CoreApi.js` uses this discovery route
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Project suite](../../../tests/clients/azure-devops/projects.test.js)'
+      - route: '`OPTIONS /{organization}/_apis/git`'
+        summary: Advertises the Git routes the released client uses.
+        status: client-tested
+        behavior: Advertise the repository, push, commit, ref, item, repository and project PR, reviewer, thread, status and iteration routes used by the released client's `GitApi.js`
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js)'
+      - route: '`OPTIONS /{organization}/_apis/policy`'
+        summary: Advertises the policy routes.
+        status: client-tested
+        behavior: Advertise the policy evaluations and configurations routes used by the released client's `PolicyApi.js`
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Evidence suite](../../../tests/clients/azure-devops/evidence.test.js), [policy suite](../../../tests/clients/azure-devops/policies.test.js)'
+      - route: '`OPTIONS /{organization}/_apis/pipelines`'
+        summary: Advertises the pipelines and runs routes.
+        status: client-tested
+        behavior: Advertise the pipelines and runs routes used by the released client's `PipelinesApi.js`
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Pipelines suite](../../../tests/clients/azure-devops/pipelines.test.js)'
+      - route: '`OPTIONS /{organization}/_apis/build`'
+        summary: Advertises the build tags route.
+        status: client-tested
+        behavior: Advertise the build tags route used by the released client's `BuildApi.js`
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Pipelines suite](../../../tests/clients/azure-devops/pipelines.test.js)'
+      - route: '`POST /{organization}/_apis/projects`'
+        summary: Creates a project and returns a queued operation.
+        status: client-tested
+        behavior: Store private project metadata and a completed operation atomically; return a `202` queued operation reference; [Projects - Create](https://learn.microsoft.com/en-us/rest/api/azure/devops/core/projects/create?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; `200` versus `202` response contract unresolved
+        evidence: '[Project suite](../../../tests/clients/azure-devops/projects.test.js)'
+      - route: '`GET /{organization}/_apis/operations/{operationId}`'
+        summary: Returns a completed project operation.
+        status: client-tested
+        behavior: Return the completed operation and a local project-result URL; [Operations - Get](https://learn.microsoft.com/en-us/rest/api/azure/devops/operations/operations/get?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Project suite](../../../tests/clients/azure-devops/projects.test.js)'
+      - route: '`GET /{organization}/_apis/projects`'
+        summary: Lists the organization's projects.
+        status: client-tested
+        behavior: List only the current organization's projects, without capabilities, filters or pagination; [Projects - List](https://learn.microsoft.com/en-us/rest/api/azure/devops/core/projects/list?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js)'
+      - route: '`GET /{organization}/_apis/projects/{projectId}`'
+        summary: Reads a project by ID or name.
+        status: client-tested
+        behavior: Retrieve this organization's stored metadata by ID or exact name; include capabilities only with `includeCapabilities=true`; [Projects - Get](https://learn.microsoft.com/en-us/rest/api/azure/devops/core/projects/get?view=azure-devops-rest-7.1)
+        status_notes: Client-tested by ID and exact name; capabilities tested by ID only
+        evidence: '[Project suite](../../../tests/clients/azure-devops/projects.test.js), [Git suite](../../../tests/clients/azure-devops/git.test.js), [SDK `getProject`](https://github.com/microsoft/azure-devops-node-api/blob/a20f0d5876ce27811bbbc72f40f33fcd3ed61b22/api/CoreApi.ts#L767-L807)'
+  agent-registration:
+    item: Route
+    rows:
+      - route: '`GET /{organization}/_apis/connectionData`'
+        summary: Returns service identities and the location service.
+        status: synthetic
+        behavior: Return fixed service identities and this organization's local location service
+        status_notes: Tested with synthetic requests; live-service comparison unresolved
+        evidence: '[Released agent tests](../../../crates/azure-double/tests/devops_node.rs), [agent tests](../../../crates/azure-double/tests/devops_agents.rs)'
+      - route: '`OPTIONS /{organization}/_apis/`'
+        summary: Advertises the agent and worker routes.
+        status: synthetic
+        behavior: Advertise the agent and worker route locations
+        status_notes: Tested with synthetic requests; live-service comparison unresolved
+        evidence: '[Released agent tests](../../../crates/azure-double/tests/devops_node.rs), [agent tests](../../../crates/azure-double/tests/devops_agents.rs)'
+      - route: '`GET /{organization}/_apis/distributedtask/pools`'
+        summary: Returns the `Default` pool.
+        status: synthetic
+        behavior: Return the one pool, `Default` with id `1`, optionally filtered by `poolName`; a value that isn't UTF-8 returns `400`
+        status_notes: Tested with synthetic requests; live-service comparison unresolved
+        evidence: '[Released agent tests](../../../crates/azure-double/tests/devops_node.rs), [agent tests](../../../crates/azure-double/tests/devops_agents.rs)'
+      - route: '`GET /{organization}/_apis/distributedtask/pools/{poolId}/agents`'
+        summary: Lists registered agents.
+        status: synthetic
+        behavior: List registered agents, optionally filtered by `agentName`; another pool id returns `404`, and a value that isn't UTF-8 returns `400`
+        status_notes: Tested with synthetic requests; live-service comparison unresolved
+        evidence: '[Released agent tests](../../../crates/azure-double/tests/devops_node.rs), [agent tests](../../../crates/azure-double/tests/devops_agents.rs)'
+      - route: '`POST /{organization}/_apis/distributedtask/pools/{poolId}/agents`'
+        summary: Registers an agent and its public key.
+        status: synthetic
+        behavior: Register an agent and its RSA public key, with a personal access token only; a used name returns `409`
+        status_notes: Tested with synthetic requests; live-service comparison unresolved
+        evidence: '[Released agent tests](../../../crates/azure-double/tests/devops_node.rs), [agent tests](../../../crates/azure-double/tests/devops_agents.rs)'
+      - route: '`POST /{organization}/_apis/oauth2/token`'
+        summary: Issues an agent token for a signed JWT assertion.
+        status: synthetic
+        behavior: Client credentials grant for a JWT assertion signed by a registered key; refusals use the [RFC 6749 section 5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2) error body; if the operating system's random source fails, returns `500` `RandomSourceUnavailable`
+        status_notes: Tested with synthetic requests; live-service comparison unresolved
+        evidence: '[Released agent tests](../../../crates/azure-double/tests/devops_node.rs), [agent tests](../../../crates/azure-double/tests/devops_agents.rs)'
+  agent-sessions:
+    item: Route
+    prefix: /{organization}/_apis/distributedtask
+    rows:
+      - route: '`POST /pools/{poolId}/sessions`'
+        summary: Opens an agent session.
+        status: synthetic
+        behavior: Open a session for the token's agent and mark it online
+        status_notes: Tested with synthetic requests; live-service comparison unresolved
+        evidence: '[Released agent tests](../../../crates/azure-double/tests/devops_node.rs), [job tests](../../../crates/azure-double/tests/devops_jobs.rs)'
+      - route: '`DELETE /pools/{poolId}/sessions/{sessionId}`'
+        summary: Closes the agent's session.
+        status: synthetic
+        behavior: Close the agent's own session; any other returns `404`
+        status_notes: Tested with synthetic requests; live-service comparison unresolved
+        evidence: '[Released agent tests](../../../crates/azure-double/tests/devops_node.rs), [job tests](../../../crates/azure-double/tests/devops_jobs.rs)'
+      - route: '`GET /pools/{poolId}/messages`'
+        summary: Delivers the next job to the agent.
+        status: synthetic
+        behavior: Deliver the next job to the agent that holds the session, or `204` when none waits; no long poll
+        status_notes: Tested with synthetic requests; live-service comparison unresolved
+        evidence: '[Released agent tests](../../../crates/azure-double/tests/devops_node.rs), [job tests](../../../crates/azure-double/tests/devops_jobs.rs)'
+      - route: '`DELETE /pools/{poolId}/messages/{messageId}`'
+        summary: Acknowledges a job message.
+        status: synthetic
+        behavior: Acknowledge the agent's own job message; another agent's session or message returns `404`, as does an unknown one
+        status_notes: Tested with synthetic requests; live-service comparison unresolved
+        evidence: '[Released agent tests](../../../crates/azure-double/tests/devops_node.rs), [job tests](../../../crates/azure-double/tests/devops_jobs.rs)'
+      - route: '`PATCH /pools/{poolId}/jobrequests/{requestId}`'
+        summary: Renews the lock on a job request.
+        status: synthetic
+        behavior: Renew the lock on the agent's own request for five minutes; another agent's returns `403` and an unknown one `404`. Nothing releases the job when the lock ends
+        status_notes: Tested with synthetic requests; live-service comparison unresolved
+        evidence: '[Released agent tests](../../../crates/azure-double/tests/devops_node.rs), [job tests](../../../crates/azure-double/tests/devops_jobs.rs)'
+      - route: '`GET /tasks/{taskId}`'
+        summary: Downloads a task, with the version in the query.
+        status: synthetic
+        behavior: The same as the row below, with the version in the `versionString` query; a request that names no version returns `404`
+        status_notes: Tested with synthetic requests; live-service comparison unresolved
+        evidence: '[Released agent tests](../../../crates/azure-double/tests/devops_node.rs), [job tests](../../../crates/azure-double/tests/devops_jobs.rs)'
+      - route: '`GET /tasks/{taskId}/{versionString}`'
+        summary: Downloads an installed task version.
+        status: synthetic
+        behavior: Return the installed zip of that version when the request accepts `application/zip`; otherwise `404`, with no task definition
+        status_notes: Tested with synthetic requests; live-service comparison unresolved
+        evidence: '[job tests](../../../crates/azure-double/tests/devops_jobs.rs)'
+  job-reports:
+    item: Route
+    prefix: /{organization}/{scopeIdentifier}/_apis/distributedtask/hubs/{hubName}/plans/{planId}
+    rows:
+      - route: '`PATCH /timelines/{timelineId}/records`'
+        summary: Merges timeline records into the job.
+        status: synthetic
+        behavior: Merge the worker's timeline records into the job; a record without an `id` returns `400`, and another timeline `404`
+        status_notes: Tested with synthetic requests; live-service comparison unresolved
+        evidence: '[Released agent tests](../../../crates/azure-double/tests/devops_node.rs), [report tests](../../../crates/azure-double/tests/devops_reports.rs)'
+      - route: '`POST /timelines/{timelineId}/records/{recordId}/feed`'
+        summary: Stores live console lines.
+        status: synthetic
+        behavior: Store the live console lines for the job, without linking them to `recordId`; another timeline returns `404`
+        status_notes: Tested with synthetic requests; live-service comparison unresolved
+        evidence: '[Released agent tests](../../../crates/azure-double/tests/devops_node.rs), [report tests](../../../crates/azure-double/tests/devops_reports.rs)'
+      - route: '`POST /logs`'
+        summary: Creates a job log.
+        status: synthetic
+        behavior: Create a log for the job
+        status_notes: Tested with synthetic requests; live-service comparison unresolved
+        evidence: '[Released agent tests](../../../crates/azure-double/tests/devops_node.rs), [report tests](../../../crates/azure-double/tests/devops_reports.rs)'
+      - route: '`POST /logs/{logId}`'
+        summary: Appends to a job log.
+        status: synthetic
+        behavior: Append to the job's log; an unknown log returns `404`
+        status_notes: Tested with synthetic requests; live-service comparison unresolved
+        evidence: '[Released agent tests](../../../crates/azure-double/tests/devops_node.rs), [report tests](../../../crates/azure-double/tests/devops_reports.rs)'
+      - route: '`POST /events`'
+        summary: Stores the job's result.
+        status: synthetic
+        behavior: Store the result a `JobCompleted` event reports; another event returns `501`
+        status_notes: Tested with synthetic requests; live-service comparison unresolved
+        evidence: '[Released agent tests](../../../crates/azure-double/tests/devops_node.rs), [report tests](../../../crates/azure-double/tests/devops_reports.rs)'
+  repositories:
+    item: Route
+    prefix: /{organization}/{projectId}/_apis/git
+    rows:
+      - route: '`POST /repositories`'
+        summary: Creates an empty repository.
+        status: client-tested
+        behavior: Create an empty repository in an existing project; [Repositories - Create](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/repositories/create?view=azure-devops-rest-7.1)
+        status_notes: Client-tested by ID and exact name
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js), [SDK `createRepository`](https://github.com/microsoft/azure-devops-node-api/blob/a20f0d5876ce27811bbbc72f40f33fcd3ed61b22/api/GitApi.ts#L7288-L7327)'
+      - route: '`GET /repositories`'
+        summary: Lists the project's repositories.
+        status: client-tested
+        behavior: List this project's repositories, including each repository an imported pull request fixture names; [Repositories - List](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/repositories/list?view=azure-devops-rest-7.1)
+        status_notes: Client-tested for equal results by ID and exact name, and for fixture repositories
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js), [reads suite](../../../tests/clients/azure-devops/reads.test.js), [SDK `getRepositories`](https://github.com/microsoft/azure-devops-node-api/blob/a20f0d5876ce27811bbbc72f40f33fcd3ed61b22/api/GitApi.ts#L7383-L7422)'
+      - route: '`GET /repositories/{repositoryId}`'
+        summary: Reads a repository by ID or name.
+        status: client-tested
+        behavior: Retrieve repository metadata by ID or by name in any ASCII case, including a repository an imported pull request fixture names. A segment that is a repository ID selects that repository; otherwise a name selects it, in this and the other repository routes. A repository that only a fixture names reads and lists, but the ref, push, commit, item and pull request create routes return `RepositoryNotFound` for it. A fixture or a created repository can't take another repository's name, compared without ASCII case, and is refused with `409`; [Repositories - Get](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/repositories/get-repository?view=azure-devops-rest-7.1)
+        status_notes: Client-tested for success by ID, by name, and for a fixture repository, for an ID that is another repository's name, for refused shared names, and refusal by exact name for the other organization's repository
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js), [reads suite](../../../tests/clients/azure-devops/reads.test.js), [SDK `getRepository`](https://github.com/microsoft/azure-devops-node-api/blob/a20f0d5876ce27811bbbc72f40f33fcd3ed61b22/api/GitApi.ts#L7435-L7476)'
+      - route: '`POST /repositories/{repositoryId}/pushes`'
+        summary: Pushes commits to one branch atomically.
+        status: client-tested
+        behavior: 'Atomically create a sequence of commits and update one branch using its expected old object ID. A push creates a branch that doesn''t exist when `oldObjectId` is all zeros, or names an existing commit that the branch starts from, as the [sample that saves a change in a new branch](https://github.com/MicrosoftDocs/vsts-rest-api-specs/blob/bbb87f6967ffbf35b1621aa7360c85c30b8ec728/specification/git/7.1/httpExamples/pushes/POST__git_repositories__tempRepoId__pushes8.json) does; the push''s ref update then reports an all-zero `oldObjectId`, as that sample''s response does. Each commit''s parent is the branch''s `oldObjectId`, or the commit before it in the push, unless `commits[].parents`, the [GitCommitRef](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pushes/create?view=azure-devops-rest-7.1#gitcommitref) "enumeration of the parent commit IDs for this commit", lists them: its first entry must be that same commit, and the other entries name distinct commits already in the repository, so a push can record a merge commit. A new branch''s first commit has no such commit, so its list is empty or lists distinct commits already in the repository, and the new branch''s history includes theirs. The commit''s files and `changeCounts` follow its changes from the first parent; [Pushes - Create](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pushes/create?view=azure-devops-rest-7.1)'
+        status_notes: Client-tested by ID and exact name, for merge commits, for a new branch from an existing commit in `oldObjectId`, and for a new branch whose first commit lists one or two parents; any other `oldObjectId` returns `409` `StaleOldObjectId`, another first parent on an existing branch returns `501`, and an unknown, repeated or malformed parent returns `400` `InvalidGitInput`. The reference doesn't say how the first parent relates to `oldObjectId` or what an unknown parent returns, so these responses are local choices and unresolved. No published sample creates a branch with `parents`, so accepting them on a new branch is a local choice and unresolved; live-service comparison unresolved
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js), [SDK `createPush`](https://github.com/microsoft/azure-devops-node-api/blob/a20f0d5876ce27811bbbc72f40f33fcd3ed61b22/api/GitApi.ts#L6588-L6625)'
+      - route: '`GET /repositories/{repositoryId}/pushes/{pushId}`'
+        summary: Reads a push.
+        status: client-tested
+        behavior: Read a push with zero commits and no ref updates by default; optional `includeCommits` from 0 to 16 and boolean `includeRefUpdates` select those fields; [Pushes - Get](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pushes/get?view=azure-devops-rest-7.1)
+        status_notes: Client-tested, including omitted options; live-service comparison unresolved
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js)'
+      - route: '`GET /repositories/{repositoryId}/pushes`'
+        summary: Lists pushes newest first.
+        status: client-tested
+        behavior: List pushes newest first, as the reference sample orders them, without commits; `searchCriteria.fromDate` keeps pushes from that date on, accepting RFC 3339 or the RFC 2822 date the released client sends; `searchCriteria.includeRefUpdates=true` adds ref updates; `searchCriteria.includeLinks` accepts only `false`; paged with `$skip` and `$top`; [Pushes - List](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pushes/list?view=azure-devops-rest-7.1)
+        status_notes: Client-tested through the generated `getPushes`; other search criteria, such as `searchCriteria.toDate`, and `searchCriteria.includeLinks=true` return `501`; a branch created or deleted through Refs - Update records no push in this list, and whether the service records one is unresolved; live-service comparison unresolved
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js)'
+      - route: '`GET /repositories/{repositoryId}/commits/{commitId}`'
+        summary: Reads a commit.
+        status: client-tested
+        behavior: Read immutable metadata and parent/tree IDs, with every parent of a merge commit; [Commits - Get](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/commits/get?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js)'
+      - route: '`GET /repositories/{repositoryId}/refs`'
+        summary: Lists branch heads.
+        status: client-tested
+        behavior: Read branch heads, optionally filtered by an encoded `filter` such as `heads/`; [Refs - List](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/refs/list?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js)'
+      - route: '`POST /repositories/{repositoryId}/refs`'
+        summary: Creates, moves or deletes a branch.
+        status: client-tested
+        behavior: Create, fast-forward or delete one branch; a zero `newObjectId` deletes the branch when `oldObjectId` names its head and otherwise reports `staleOldObjectId`, and a missing branch reports `succeededNonExistentRef` from the GitRefUpdateStatus enum; both IDs zero, deleting the repository's default branch, deleting a branch that an active pull request names as its source or target, and creating a branch whose name is a directory of another's or the reverse return `501`; [Refs - Update](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/refs/update-refs?view=azure-devops-rest-7.1)
+        status_notes: Client-tested for branch creation by ID and exact name, compare-and-swap deletion, repeated deletion and the default-branch and active pull request refusals; the service's response to deleting a branch that an active pull request names is unresolved
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js)'
+      - route: '`GET /repositories/{repositoryId}/items`'
+        summary: Reads a text file at a version.
+        status: client-tested
+        behavior: Read UTF-8 text by path and branch/commit version, with optional content; [Items - Get](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/items/get?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js)'
+      - route: '`POST /repositories/{repositoryId}/pullRequests`'
+        summary: Creates a pull request.
+        status: client-tested
+        behavior: Create an active PR between two distinct branches; [Pull Requests - Create](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/create?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js)'
+      - route: '`GET /repositories/{repositoryId}/pullRequests`'
+        summary: Lists the repository's pull requests.
+        status: client-tested
+        behavior: 'List PRs filtered by `searchCriteria.status` (`active` by default, `abandoned`, `completed` or `all`; the client sends `1`, `2`, `3` or `4`), exact `searchCriteria.targetRefName` and `searchCriteria.sourceRefName`, `searchCriteria.reviewerId`, and a time range: the reference filters PRs "created/closed after" `searchCriteria.minTime` and "before" `searchCriteria.maxTime` by `searchCriteria.queryTimeRangeType` (`created` by default, as it "Defaults to Created if unset", or `closed`; the client sends `1` or `2`), which compares `creationDate` or `closedDate`, read as RFC 3339 or the RFC 2822 date the client sends, so a PR without that date, such as an imported PR or an active one in a closed range, is never in a range; newest PR ID first, as the reference sample lists 22, 21 and then 1, then paged with `$skip` and `$top`; `searchCriteria.includeLinks` accepts only `false`; each `description` is truncated to 400 characters, as the reference says it "will be truncated up to 400 symbols in the result"; [Pull Requests - Get Pull Requests](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-requests?view=azure-devops-rest-7.1)'
+        status_notes: Client-tested through the generated `getPullRequests`, including a description longer than 400 characters; an empty criteria object, `notSet` or an unknown status, `searchCriteria.includeLinks=true`, an unparsable time or an unknown `searchCriteria.queryTimeRangeType` return `501`; this local subset excludes both bounds, reading "after" and "before" strictly, which is unresolved; whether 400 symbols counts characters or UTF-16 units is unresolved, and this local subset counts characters; live-service comparison unresolved
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js), [Reads suite](../../../tests/clients/azure-devops/reads.test.js)'
+      - route: '`GET /pullRequests`'
+        summary: Lists the project's pull requests across repositories.
+        status: client-tested
+        behavior: List the project's PRs across repositories, both imported and created through the API, with the repository-scoped criteria plus `searchCriteria.repositoryId`, newest PR ID first, as the reference sample lists 22, 21 and then 1, and then by repository ID, then paged with `$skip` and `$top`; each `description` is truncated to 400 characters, as the reference says it "will be truncated up to 400 symbols in the result"; [Get Pull Requests By Project](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-requests-by-project?view=azure-devops-rest-7.1)
+        status_notes: Client-tested through the generated `getPullRequestsByProject`, by project name and ID, including a description longer than 400 characters; an unknown project returns `404`; the service's response for an unknown project is unresolved; `searchCriteria.repositoryId` selects an imported repository by its ID, even one that isn't a GUID; otherwise the reference types it as a GUID, so a value that isn't one returns `400`, and another GUID spelling, in braces or parentheses or without hyphens, returns `501`; the service's error code for a non-GUID value is unresolved; whether 400 symbols counts characters or UTF-16 units is unresolved, and this local subset counts characters; live-service comparison unresolved
+        evidence: '[Reads suite](../../../tests/clients/azure-devops/reads.test.js)'
+      - route: '`GET /pullRequests/{pullRequestId}`'
+        summary: Reads a pull request by ID without its repository.
+        status: client-tested
+        behavior: Read a PR by ID within the project, without its repository, with the [optional fields](fixtures.md#import-or-export-a-local-pull-request) its fixture seeds; [Get Pull Request By Id](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-request-by-id?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; the route takes no repository, so an ID shared by two local pull requests, which only [pull requests created through the API](git.md) can cause, returns `501`; an unknown ID returns `404`; the service's response for an unknown ID is unresolved; live-service comparison unresolved
+        evidence: '[Reads suite](../../../tests/clients/azure-devops/reads.test.js)'
+  pull-requests:
+    item: Route
+    prefix: /{organization}/{projectId}/_apis/git/repositories/{repositoryId}/pullRequests
+    rows:
+      - route: '`GET /{pullRequestId}/statuses`'
+        summary: Lists pull request statuses.
+        status: client-tested
+        behavior: Return the [seeded](fixtures.md#seed-pull-request-evidence) and posted statuses with `id`, `state` and `context`, and the `iterationId`, `description`, `targetUrl`, `createdBy`, `creationDate` and `updatedDate` each one has; accept API version `7.2-preview.2` as well as `7.1`; a pull request created through the API has the ones posted to it; [Pull Request Statuses - List](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-statuses/list?view=azure-devops-rest-7.1)
+        status_notes: Client-tested at `7.1` and with raw requests at `7.2-preview.2`; an unknown ID returns `404`; the service's response for an unknown ID is unresolved; live-service comparison unresolved
+        evidence: '[Evidence suite](../../../tests/clients/azure-devops/evidence.test.js)'
+      - route: '`POST /{pullRequestId}/statuses`'
+        summary: Posts a pull request status.
+        status: client-tested
+        behavior: Append a status with `state` (a name, or the client's `GitStatusState` number), `context.name`, and an optional `context.genre`, `iterationId`, `description` and `targetUrl`, validated like a seeded status; a missing `state` or `context.name`, or a known field of the wrong type, returns `400`; number it one more than the highest status ID the pull request holds or has removed, so a retried removal never deletes a newer status, set `createdBy` to the fixture actor, or the creator of a pull request created through the API, and `creationDate` and `updatedDate` from the [service clock](../../management.md#service-time), and return it; other fields, including other `context` fields, return `501`; for a pull request created through the API, the `iterationId` must name one of its [recorded iterations](operations.md#git-and-review); accept API version `7.2-preview.2` as well as `7.1`; [Pull Request Statuses - Create](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-statuses/create?view=azure-devops-rest-7.1)
+        status_notes: Client-tested at `7.1` and with raw requests at `7.2-preview.2`; the service's status IDs after a removal and live-service comparison unresolved
+        evidence: '[Evidence suite](../../../tests/clients/azure-devops/evidence.test.js), [policy suite](../../../tests/clients/azure-devops/policies.test.js)'
+      - route: '`PATCH /{pullRequestId}/statuses`'
+        summary: Removes pull request statuses.
+        status: client-tested
+        behavior: 'Remove the statuses a JSON Patch array of `{op: "remove", path: "/{statusId}"}` names, the only operation the reference supports, and return `204`; the double follows the reference''s sample, which returns `204`, while its Responses table lists `200`; an unknown ID returns `404` `StatusNotFound` and removes none; other operations return `501`; accept API version `7.2-preview.2` as well as `7.1`; [Pull Request Statuses - Update](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-statuses/update?view=azure-devops-rest-7.1)'
+        status_notes: Client-tested through `updatePullRequestStatuses`; the `204` against the table's `200` and the `404` for an unknown ID are unresolved; live-service comparison unresolved
+        evidence: '[Evidence suite](../../../tests/clients/azure-devops/evidence.test.js)'
+      - route: '`GET /{pullRequestId}/labels`'
+        summary: Lists pull request labels.
+        status: client-tested
+        behavior: List the pull request's labels as `{name, active}`; [Pull Request Labels - List](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-labels/list?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; labels carry no `id` or `url`; live-service comparison unresolved
+        evidence: '[Evidence suite](../../../tests/clients/azure-devops/evidence.test.js)'
+      - route: '`POST /{pullRequestId}/labels`'
+        summary: Adds a label.
+        status: client-tested
+        behavior: Add an active label from `{name}` and return it; a name that matches a stored label when ASCII case is ignored returns the stored label in its stored spelling; an empty name returns `400` and other fields `501`; a completed or abandoned pull request accepts labels too, since the reference gives no status restriction; [Pull Request Labels - Create](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-labels/create?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; matching without ASCII case and returning the stored spelling are a local choice that no cited source states, so they are unresolved; the service's response to labels on a completed or abandoned pull request is unresolved; live-service comparison unresolved
+        evidence: '[Evidence suite](../../../tests/clients/azure-devops/evidence.test.js)'
+      - route: '`DELETE /{pullRequestId}/labels/{labelIdOrName}`'
+        summary: Removes a label.
+        status: client-tested
+        behavior: Remove the label whose name matches when ASCII case is ignored and return an empty `200`; an absent label returns `404` `LabelNotFound`; a completed or abandoned pull request accepts removals too, since the reference gives no status restriction; [Pull Request Labels - Delete](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-labels/delete?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; matching without ASCII case is a local choice that no cited source states, so it is unresolved; the `404` is local; the service's response to removing labels from a completed or abandoned pull request is unresolved; live-service comparison unresolved
+        evidence: '[Evidence suite](../../../tests/clients/azure-devops/evidence.test.js)'
+      - route: '`PATCH /{pullRequestId}`'
+        summary: Abandons, reactivates, completes or sets auto-complete.
+        status: client-tested
+        behavior: 'Set `status` to `abandoned`, recording `closedDate` from the [service clock](../../management.md#service-time), or to `active` to reactivate an abandoned pull request, removing its `closedDate`. Set `status` to `completed`, recording `closedDate`. When the target branch in the pull request''s Git repository already contains `lastMergeSourceCommit`, from the request or else the pull request''s own, completion changes no branch, the pull request gains the merge fields below with the target head as both `lastMergeTargetCommit` and `lastMergeCommit`, and the request''s `lastMergeSourceCommit` only checks the completion and isn''t stored; with any other status it returns `501`, and a completion without either returns `501`. Otherwise `lastMergeSourceCommit` must name the source branch head and completion merges with `completionOptions.mergeStrategy` from the [GitPullRequestMergeStrategy](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/update?view=azure-devops-rest-7.1#gitpullrequestmergestrategy) enum: `noFastForward`, the default, commits the merged files with the target and source heads as parents; `squash` commits them with only the target head as parent; `rebase` replays each source commit onto the target, keeping its comment and author date, moves the source branch to the result and fast-forwards the target to it; `rebaseMerge` rebases the same way and then adds a two-parent merge commit. The merge is three-way against the merge base: a file changed on one side takes that side, identical changes agree, a file both sides changed differently merges line by line with the [diffy](evidence.md#what-the-dependencies-do) crate, as Git''s default merge does, and a file both sides added merges against an empty one. The merge commit message is `mergeCommitMessage`, or by default `Merge pull request {id} from {source} into {target}` with short branch names, the message of the service''s trial merge commit for an active pull request in the [update sample](https://github.com/MicrosoftDocs/vsts-rest-api-specs/blob/bbb87f6967ffbf35b1621aa7360c85c30b8ec728/specification/git/7.1/httpExamples/pullRequests/PATCH__git_repositories__repositoryId__pullRequests__pullRequestId_.json). Merge and replayed commits use the same local identity as pushes, with dates from the service clock. The target branch moves by compare-and-swap together with any rebased source branch, recording no push, and the pull request gains `mergeStatus` `succeeded`, `completionQueueTime`, `lastMergeSourceCommit` (the merged source commit), `lastMergeTargetCommit` (the previous target head) and `lastMergeCommit` (the new target head), as the [completed-list sample](https://github.com/MicrosoftDocs/vsts-rest-api-specs/blob/bbb87f6967ffbf35b1621aa7360c85c30b8ec728/specification/git/7.1/httpExamples/pullRequests/GET__git_repositories__repositoryId__pullRequests_status-completed.json) shows. A stale `lastMergeSourceCommit` returns `409` `StaleLastMergeSourceCommit`, and overlapping line changes, a file one side deletes and the other changes, or a file that the other side makes a directory, returns `409` `PullRequestMergeConflicts`; both leave the branches and the pull request unchanged. Unrelated histories, several merge bases, rebasing a source merge commit and, for every strategy but `rebase`, which uses no merge commit message, a message over 4096 bytes return `501` `AzureDoubleUnsupported`. When `completionOptions.deleteSourceBranch` is `true`, completion then deletes the source branch as a `POST /refs` deletion with the merged source commit, or the rebased source head, as `oldObjectId` does, in the same repository change as the merge, recording no push: a source branch that has moved past the commit stays, and the default branch or a branch another active pull request names returns `501` and changes nothing. Completing an imported pull request, which has no Git repository, returns `501` `AzureDoubleUnsupported`. Completing a pull request created through the API while one of its blocking [policy evaluations](operations.md#policy) is neither `approved` nor `notApplicable` returns `409` `PullRequestPoliciesNotMet` and changes nothing; the [branch policies guide](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops) says required policies must pass before a pull request completes, while the response is undocumented, so the `409` is a local choice and unresolved. Record `completionOptions` (`mergeStrategy`, `deleteSourceBranch`, `transitionWorkItems` and `mergeCommitMessage`, validated like a fixture''s); `transitionWorkItems` has no effect. Return the pull request. `autoCompleteSetBy` with an `id` turns on auto-complete for a pull request created through the API, which the reference describes as `autoCompleteSetBy` being set to `the identity that enabled it`; the double resolves the ID to the pull request''s creator or one of its reviewers, returning their `id`, `displayName` and `uniqueName`, because it has no identity directory, and any other ID returns `501`. The empty GUID `00000000-0000-0000-0000-000000000000` removes `autoCompleteSetBy`, as the [Azure CLI](https://github.com/Azure/azure-devops-cli-extension/blob/1c71d5a0985da33437c033527631a956f1a58f4c/azure-devops/azext_devops/dev/repos/pull_request.py#L341-L345) sends it to cancel auto-complete; `null`, `autoCompleteSetBy` together with `status`, which the Azure CLI sends for `az repos pr update --auto-complete true --status completed` and whose order of effects is undocumented, and auto-complete on an imported pull request return `501`. While auto-complete is set and every [policy evaluation](operations.md#policy), blocking or optional, is `approved` or `notApplicable`, as the reference''s `autoCompleteIgnoreConfigIds` completion option, "policy configuration Id''s which auto-complete should not wait for. Only applies to optional policies.", implies, so auto-complete also waits for optional policies while an explicit completion doesn''t, and `autoCompleteIgnoreConfigIds` itself returns `501`, the double completes the pull request as a completion request with the source branch head as `lastMergeSourceCommit` would, with its recorded `completionOptions`, inside the write that made it eligible: the update that sets auto-complete, or any later write to the pull request, such as a vote or a status, which then returns its usual response; an update returns the completed pull request. A rebase that moves the source branch records an iteration, as an explicit completion does. The service completes it in the background instead, so the immediate completion is a local choice. A merge conflict leaves the pull request active, with auto-complete set and `mergeStatus` `conflicts`, which stays until a completion succeeds, and the next write to the pull request tries again; another completion failure, such as a stale source commit or a source branch to delete that another active pull request names, fails the write and changes nothing. Abandoning a pull request keeps `autoCompleteSetBy`, so reactivating it completes it at once if its policies pass. Changing a policy configuration or pushing to either branch doesn''t trigger auto-complete until the next write to the pull request. Other fields and statuses return `501`; accept API version `7.2-preview.2` as well as `7.1`; [Pull Requests - Update](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/update?view=azure-devops-rest-7.1)'
+        status_notes: 'Client-tested at `7.1`, for every merge strategy, a line-level merge with each strategy, overlapping lines, a file against a directory, a stale source commit and each `501`, and with raw requests at `7.2-preview.2`; the reference lists status, title, description, completionOptions, mergeOptions, autoCompleteSetBy.Id and targetRefName as the properties an update changes, and says others raise `InvalidArgumentValueException` or are ignored, while its request body lists `lastMergeSourceCommit` and none of its [request samples](https://github.com/MicrosoftDocs/vsts-rest-api-specs/tree/bbb87f6967ffbf35b1621aa7360c85c30b8ec728/specification/git/7.1/httpExamples/pullRequests) sends it, so accepting it as the completion precondition is a local choice and unresolved. Resolving `autoCompleteSetBy` only to the creator or a reviewer, refusing `null`, completing at once, keeping auto-complete set and reporting `mergeStatus` `conflicts` after a conflict, failing the triggering write on another completion failure, keeping `mergeStatus` `conflicts` after auto-complete is cancelled, and keeping auto-complete across abandoning are local choices and unresolved. The reference documents only a `200` response, so both `409` responses are local choices; the service may instead leave the pull request active with `mergeStatus` `conflicts`. Using the trial merge message for every completion commit and recording no push are local choices and unresolved. The branches and the pull request are stored separately, so a completion claims the pull request before it changes a branch: a completion that loses to another write changes no branch, and a write that arrives during a completion returns `409` `PullRequestBeingCompleted`, a local response that stands in for whatever the service does with concurrent updates, which is unresolved. The same holds for auto-complete, so of two concurrent writes that both trigger it, one completes the pull request. Conflict detection is line-based like Git''s default merge, and the service''s exact conflict regions are unresolved. Stored files are UTF-8 text, so a binary file can''t reach the merge. `scenario show` leaves out `closedDate`, `mergeStatus`, `completionQueueTime` and `lastMergeCommit`; live-service comparison unresolved'
+        evidence: '[Evidence suite](../../../tests/clients/azure-devops/evidence.test.js), [Git suite](../../../tests/clients/azure-devops/git.test.js), [policy suite](../../../tests/clients/azure-devops/policies.test.js)'
+      - route: '`GET /{pullRequestId}/iterations`'
+        summary: Lists pull request iterations.
+        status: client-tested
+        behavior: Return the seeded iterations of an imported pull request with `id` and `sourceRefCommit.commitId`. A pull request created through the API gets iteration `1` when it's created, and a new iteration, numbered one more than the last, each time a REST push, a REST ref update, a [Git push](git.md#push-over-https) or a completion, which rebases the completed pull request's source branch with `rebase` and `rebaseMerge` and moves the target branch, another pull request's source, with every strategy, leaves its source branch at a head other than its last iteration's, while it's active, as [GitPullRequestIteration](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-iterations/list?view=azure-devops-rest-7.1#gitpullrequestiteration) says iterations "are created as a result of creating and pushing updates to a pull request". Writes that overlap each add their own iteration, in the order the branch moved. Each has `id`, `createdDate` from the [service clock](../../management.md#service-time), `sourceRefCommit` and `targetRefCommit` with the branch heads, and `commonRefCommit` with their merge base, "the first common Git commit of the source and target refs", left out when the branches have none or several; each new iteration also sets the pull request's `lastMergeSourceCommit` and `lastMergeTargetCommit` to its source and target heads. Accept only an omitted or `false` `includeCommits`; [Pull Request Iterations - List](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-iterations/list?view=azure-devops-rest-7.1)
+        status_notes: Client-tested, and with stock Git for a Git push; an unknown pull request ID returns `404`, and the service's response for one is unresolved. The `reason`, `author`, `push`, `description` and change-tracking fields are left out, because nothing local sources them. A move of only the target branch adds no iteration and leaves `lastMergeTargetCommit`; a source branch that moves while the pull request is abandoned, or that a completion deletes, adds none; whether the service records a trial merge as `lastMergeSourceCommit` for each push, and the iteration of a rebase completion, are unresolved; `scenario show` leaves out these iterations; live-service comparison unresolved
+        evidence: '[Evidence suite](../../../tests/clients/azure-devops/evidence.test.js), [Git suite](../../../tests/clients/azure-devops/git.test.js), [acceptance driver](../../../tests/acceptance/azure-devops/git_smart_http.rs)'
+      - route: '`GET /{pullRequestId}/iterations/{iterationId}`'
+        summary: Reads one iteration.
+        status: client-tested
+        behavior: Return the seeded or recorded iteration with this ID, as the list returns it; [Pull Request Iterations - Get](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-iterations/get?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; an unknown iteration ID returns `404` `IterationNotFound`, and the service's response for one is unresolved; live-service comparison unresolved
+        evidence: '[Evidence suite](../../../tests/clients/azure-devops/evidence.test.js), [Git suite](../../../tests/clients/azure-devops/git.test.js)'
+      - route: '`GET /{pullRequestId}/reviewers`'
+        summary: Lists reviewers.
+        status: client-tested
+        behavior: List reviewers; [Reviewers - List](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-reviewers/list?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js)'
+      - route: '`POST /{pullRequestId}/reviewers`'
+        summary: Assigns a batch of reviewers.
+        status: client-tested
+        behavior: Assign a batch of identity references; [Reviewers - Create](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-reviewers/create-pull-request-reviewers?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js)'
+      - route: '`GET /{pullRequestId}/reviewers/{reviewerId}`'
+        summary: Reads one reviewer.
+        status: client-tested
+        behavior: Read one reviewer; [Reviewers - Get](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-reviewers/get?view=azure-devops-rest-7.1)
+        status_notes: Client-tested for success by ID and refusal by exact name in the other organization
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js), [SDK `getPullRequestReviewer`](https://github.com/microsoft/azure-devops-node-api/blob/a20f0d5876ce27811bbbc72f40f33fcd3ed61b22/api/GitApi.ts#L5229-L5269)'
+      - route: '`PUT /{pullRequestId}/reviewers/{reviewerId}`'
+        summary: Assigns a reviewer or sets a vote.
+        status: client-tested
+        behavior: Assign a reviewer or set a vote; [Reviewers - Create Reviewer](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-reviewers/create-pull-request-reviewer?view=azure-devops-rest-7.1)
+        status_notes: Client-tested for writing a vote by ID and exact name
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js), [SDK `createPullRequestReviewer`](https://github.com/microsoft/azure-devops-node-api/blob/a20f0d5876ce27811bbbc72f40f33fcd3ed61b22/api/GitApi.ts#L5030-L5072)'
+      - route: '`DELETE /{pullRequestId}/reviewers/{reviewerId}`'
+        summary: Removes a reviewer.
+        status: client-tested
+        behavior: Remove a reviewer with an empty `200`; [Reviewers - Delete](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-reviewers/delete?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Git suite](../../../tests/clients/azure-devops/git.test.js)'
+      - route: '`GET /{pullRequestId}`'
+        summary: Reads a pull request and its reviewers.
+        status: client-tested
+        behavior: Read the stored PR and reviewers, with the [optional fields](fixtures.md#import-or-export-a-local-pull-request) its fixture seeds; [Get Pull Request](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-request?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Extension suite (requires VSIX)](../../../tests/clients/azure-devops/extension.test.js)'
+      - route: '`GET /{pullRequestId}/threads`'
+        summary: Lists comment threads.
+        status: client-tested
+        behavior: Read the stored comment threads; [Threads - List](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-threads/list?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Extension suite (requires VSIX)](../../../tests/clients/azure-devops/extension.test.js)'
+      - route: '`PATCH /{pullRequestId}/reviewers`'
+        summary: Resets reviewer votes.
+        status: client-tested
+        behavior: Reset votes for a nonempty array of `{id}` objects; validate the whole batch before changing it; return an empty `200`; [Update Pull Request Reviewers](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-reviewers/update-pull-request-reviewers?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Extension suite (requires VSIX)](../../../tests/clients/azure-devops/extension.test.js)'
+      - route: '`POST /{pullRequestId}/threads`'
+        summary: Creates a thread with one comment.
+        status: client-tested
+        behavior: 'Store one text comment with `parentCommentId: 0` in an `active` or `closed` thread and record its local mention notifications; [Threads - Create](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-threads/create?view=azure-devops-rest-7.1)'
+        status_notes: Client-tested; notification delivery rules beyond the local subset unresolved
+        evidence: '[Extension suite (requires VSIX)](../../../tests/clients/azure-devops/extension.test.js)'
+      - route: '`GET /{pullRequestId}/threads/{threadId}`'
+        summary: Reads one thread.
+        status: client-tested
+        behavior: Read one stored thread; `$iteration` and `$baseIteration` return `501`; [Threads - Get](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-threads/get?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; an unknown thread ID returns `404` `ThreadNotFound`; live-service comparison unresolved
+        evidence: '[Extension suite (requires VSIX)](../../../tests/clients/azure-devops/extension.test.js)'
+      - route: '`PATCH /{pullRequestId}/threads/{threadId}`'
+        summary: Changes a thread's status.
+        status: client-tested
+        behavior: Change only `status` to `active` or `closed`, set the thread's `lastUpdatedDate`, and return the thread; other fields or statuses return `501`; [Threads - Update](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-threads/update?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; an unknown thread ID returns `404` `ThreadNotFound`; live-service comparison unresolved
+        evidence: '[Extension suite (requires VSIX)](../../../tests/clients/azure-devops/extension.test.js)'
+      - route: '`POST /{pullRequestId}/threads/{threadId}/comments`'
+        summary: Adds a comment to a thread.
+        status: client-tested
+        behavior: 'Append one text comment with `parentCommentId: 0` under the next comment ID, record its local mention notifications, and return the comment; replies to another comment, and a new comment in a thread that already holds the 500 comments that the following page allows, return `501`; [Comments - Create](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-thread-comments/create?view=azure-devops-rest-7.1)'
+        status_notes: Client-tested; an unknown thread ID returns `404` `ThreadNotFound`; whether the service changes the thread's `lastUpdatedDate` is unresolved, and this local subset leaves it unchanged
+        evidence: '[Extension suite (requires VSIX)](../../../tests/clients/azure-devops/extension.test.js)'
+      - route: '`PATCH /{pullRequestId}/threads/{threadId}/comments/{commentId}`'
+        summary: Edits a comment's content.
+        status: client-tested
+        behavior: Replace only `content`, set the comment's `lastUpdatedDate` and `lastContentUpdatedDate`, and return the comment; mentions in the new content record no notifications; [Comments - Update](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-thread-comments/update?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; an unknown comment ID returns `404` `CommentNotFound`; this local subset sets `lastContentUpdatedDate` only on a content edit because the [Comments - Create](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-thread-comments/create?view=azure-devops-rest-7.1) sample response omits it, and whether the service sets it on creation is unresolved
+        evidence: '[Extension suite (requires VSIX)](../../../tests/clients/azure-devops/extension.test.js)'
+      - route: '`PATCH /{pullRequestId}/reviewers/{reviewerId}`'
+        summary: Flags or unflags a reviewer.
+        status: client-tested
+        behavior: Change only the boolean `isFlagged`, leaving the vote alone; [Update Pull Request Reviewer](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-reviewers/update-pull-request-reviewer?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Extension suite (requires VSIX)](../../../tests/clients/azure-devops/extension.test.js)'
+  git-transport:
+    item: Route
+    prefix: /{organization}/{projectName}/_git/{repositoryName}
+    rows:
+      - route: '`GET /info/refs?service=git-upload-pack`'
+        summary: Advertises Git protocol version 2 for clone and fetch.
+        status: stock-git
+        behavior: Advertise Git wire version 2 `ls-refs` and `fetch`; [Git smart HTTP](https://github.com/git/git/blob/v2.98.0/Documentation/gitprotocol-http.adoc)
+        status_notes: Tested with stock Git; live-service comparison unresolved
+        evidence: '[Acceptance driver](../../../tests/acceptance/azure-devops/git_smart_http.rs)'
+      - route: '`POST /git-upload-pack`'
+        summary: Serves clone and fetch.
+        status: stock-git
+        behavior: Serve `ls-refs` and `fetch` from the REST repository state
+        status_notes: Tested with stock Git; live-service comparison unresolved
+        evidence: '[Acceptance driver](../../../tests/acceptance/azure-devops/git_smart_http.rs)'
+      - route: '`GET /info/refs?service=git-receive-pack`'
+        summary: Advertises branches for a push.
+        status: stock-git
+        behavior: Advertise branches and receive-pack capabilities in the version 0 form; [Git pack protocol](https://github.com/git/git/blob/v2.98.0/Documentation/gitprotocol-pack.adoc#pushing-data-to-a-server)
+        status_notes: Tested with stock Git; live-service comparison unresolved
+        evidence: '[Acceptance driver](../../../tests/acceptance/azure-devops/git_smart_http.rs)'
+      - route: '`POST /git-receive-pack`'
+        summary: Stores a Git push.
+        status: stock-git
+        behavior: Store pushed branch commits, including merge commits, in the REST repository state, record a push, delete branches under the REST ref update rules, and report `ok` or `ng` for each branch
+        status_notes: Tested with stock Git; a deletion records no push, as a REST ref update records none, and whether the service records a push for either is unresolved; live-service comparison unresolved
+        evidence: '[Acceptance driver](../../../tests/acceptance/azure-devops/git_smart_http.rs)'
+  policy:
+    item: Route
+    prefix: /{organization}/{projectId}/_apis/policy
+    rows:
+      - route: '`POST /configurations`'
+        summary: Creates a policy configuration.
+        status: client-tested
+        behavior: Store a configuration of a served type with the next project ID and revision 1, and return it; [Configurations - Create](https://learn.microsoft.com/en-us/rest/api/azure/devops/policy/configurations/create?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Policy suite](../../../tests/clients/azure-devops/policies.test.js)'
+      - route: '`GET /configurations`'
+        summary: Lists policy configurations.
+        status: client-tested
+        behavior: List the project's configurations that aren't deleted, by ID, optionally only those of `policyType`; `scope`, `$top` and `continuationToken` return `501`; [Configurations - List](https://learn.microsoft.com/en-us/rest/api/azure/devops/policy/configurations/list?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Policy suite](../../../tests/clients/azure-devops/policies.test.js)'
+      - route: '`GET /configurations/{configurationId}`'
+        summary: Reads a policy configuration.
+        status: client-tested
+        behavior: Return the configuration; [Configurations - Get](https://learn.microsoft.com/en-us/rest/api/azure/devops/policy/configurations/get?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Policy suite](../../../tests/clients/azure-devops/policies.test.js)'
+      - route: '`PUT /configurations/{configurationId}`'
+        summary: Replaces a policy configuration.
+        status: client-tested
+        behavior: Replace `isEnabled`, `isBlocking` and `settings`, keep `createdBy` and `createdDate`, and add 1 to `revision`, as the reference sample's response shows revision 2; a different `type.id` returns `400`; [Configurations - Update](https://learn.microsoft.com/en-us/rest/api/azure/devops/policy/configurations/update?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Policy suite](../../../tests/clients/azure-devops/policies.test.js)'
+      - route: '`DELETE /configurations/{configurationId}`'
+        summary: Deletes a policy configuration.
+        status: client-tested
+        behavior: Mark the configuration deleted and return `204`; [Configurations - Delete](https://learn.microsoft.com/en-us/rest/api/azure/devops/policy/configurations/delete?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Policy suite](../../../tests/clients/azure-devops/policies.test.js)'
+      - route: '`GET /evaluations`'
+        summary: Lists a pull request's policy evaluations.
+        status: client-tested
+        behavior: Return the [seeded evaluation records](fixtures.md#seed-pull-request-evidence) of an imported pull request, with the `configuration` and `context` each one seeds, or the computed evaluations of a pull request created through the API, each with `evaluationId`, `artifactId`, `status` and the `configuration`, on the `artifactId` `vstfs:///CodeReview/CodeReviewId/{projectId}/{pullRequestId}`, leaving out `notApplicable` records unless `includeNotApplicable=true`; an `artifactId` that names no local pull request returns an empty list, and one whose ID two local pull requests share returns `501`; `$top` and `$skip` return `501`; [Evaluations - List](https://learn.microsoft.com/en-us/rest/api/azure/devops/policy/evaluations/list?view=azure-devops-rest-7.1)
+        status_notes: Client-tested at `7.1-preview.1`; live-service comparison unresolved
+        evidence: '[Evidence suite](../../../tests/clients/azure-devops/evidence.test.js), [policy suite](../../../tests/clients/azure-devops/policies.test.js)'
+  pipelines:
+    item: Route
+    prefix: /{organization}/{projectId}/_apis
+    rows:
+      - route: '`GET /pipelines`'
+        summary: Lists registered pipelines.
+        status: client-tested
+        behavior: List the project's registered pipelines by name; `orderBy`, `$top` and `continuationToken` return `501`; [Pipelines - List](https://learn.microsoft.com/en-us/rest/api/azure/devops/pipelines/pipelines/list?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Pipelines suite](../../../tests/clients/azure-devops/pipelines.test.js)'
+      - route: '`GET /pipelines/{pipelineId}`'
+        summary: Reads a pipeline.
+        status: client-tested
+        behavior: Return one registered pipeline; `pipelineVersion` returns `501`; [Pipelines - Get](https://learn.microsoft.com/en-us/rest/api/azure/devops/pipelines/pipelines/get?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Pipelines suite](../../../tests/clients/azure-devops/pipelines.test.js), [CLI tests](../../../crates/azure-double/tests/devops_pipelines.rs)'
+      - route: '`POST /pipelines/{pipelineId}/runs`'
+        summary: Queues a run.
+        status: client-tested
+        behavior: 'Queue an `inProgress` run with `createdDate` from the service clock, echoing `resources.repositories.self` (`refName`, `version`), `variables` and `templateParameters`; `versionType` `commit` on `self`, which no published schema defines, is accepted, ignored and not echoed; another `versionType`, another repository, `isSecret: true`, `previewRun`, `stagesToSkip`, `yamlOverride`, other resources and the `pipelineVersion` query return `501`; [Runs - Run Pipeline](https://learn.microsoft.com/en-us/rest/api/azure/devops/pipelines/runs/run-pipeline?view=azure-devops-rest-7.1)'
+        status_notes: Client-tested; ignoring `versionType` is a local choice and unresolved; live-service comparison unresolved
+        evidence: '[Pipelines suite](../../../tests/clients/azure-devops/pipelines.test.js)'
+      - route: '`GET /pipelines/{pipelineId}/runs`'
+        summary: Lists a pipeline's runs.
+        status: client-tested
+        behavior: List the pipeline's runs newest first; the reference takes no `$top` and returns up to 10000 runs, and Azure Double returns every run; [Runs - List](https://learn.microsoft.com/en-us/rest/api/azure/devops/pipelines/runs/list?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Pipelines suite](../../../tests/clients/azure-devops/pipelines.test.js)'
+      - route: '`GET /pipelines/{pipelineId}/runs/{runId}`'
+        summary: Reads a run.
+        status: client-tested
+        behavior: Return one run, with `state` `completed`, `result` and `finishedDate` once a test completes it; [Runs - Get](https://learn.microsoft.com/en-us/rest/api/azure/devops/pipelines/runs/get?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Pipelines suite](../../../tests/clients/azure-devops/pipelines.test.js), [CLI tests](../../../crates/azure-double/tests/devops_pipelines.rs)'
+      - route: '`PUT /build/builds/{buildId}/tags/{tag}`'
+        summary: Adds a build tag.
+        status: client-tested
+        behavior: Add a percent-decoded, nonempty tag to the run with that ID and return the build's tags; a tag of only white space, or one that isn't UTF-8, returns `400`; [Tags - Add Build Tag](https://learn.microsoft.com/en-us/rest/api/azure/devops/build/tags/add-build-tag?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Pipelines suite](../../../tests/clients/azure-devops/pipelines.test.js)'
+      - route: '`GET /build/builds/{buildId}/tags`'
+        summary: Lists a build's tags.
+        status: client-tested
+        behavior: Return the run's tags; [Tags - Get Build Tags](https://learn.microsoft.com/en-us/rest/api/azure/devops/build/tags/get-build-tags?view=azure-devops-rest-7.1)
+        status_notes: Client-tested; live-service comparison unresolved
+        evidence: '[Pipelines suite](../../../tests/clients/azure-devops/pipelines.test.js)'
+  extension-management:
+    item: Portal route
+    prefix: /api/management/devops/extensions
+    rows:
+      - route: '`POST /{organization}`'
+        summary: Installs a trusted VSIX.
+        behavior: Validate and install a trusted VSIX in memory.
+      - route: '`GET /{organization}`'
+        summary: Lists installed extensions.
+        behavior: List installed package metadata and asset URLs in that organization.
+      - route: '`PUT /{organization}/{publisherId}/{extensionId}/projects/{projectId}/features/{featureId}`'
+        summary: Turns a declared feature on or off.
+        behavior: Set `enabled` for a declared feature in an existing local project.
+  extension-context:
+    item: Portal route
+    prefix: /api/devops/context
+    rows:
+      - route: '`GET /{organization}/{projectId}/{repositoryId}/{pullRequestId}`'
+        summary: Reads the context an extension view gets.
+        behavior: Read local PR context, notifications, and extension metadata with the project's feature state.
+  extension-assets:
+    item: DevOps route
+    prefix: /{organization}/_extensions/{publisher}/{extension}/{version}
+    rows:
+      - route: '`GET /{asset}`'
+        summary: Serves an extension asset.
+        behavior: Serve original addressable asset bytes by version and path, with up to three path segments after the version.
+      - route: '`GET /{folder}/{asset}`'
+        summary: Serves an extension asset.
+        behavior: Serve original addressable asset bytes by version and path, with up to three path segments after the version.
+      - route: '`GET /{folder}/{subfolder}/{asset}`'
+        summary: Serves an extension asset.
+        behavior: Serve original addressable asset bytes by version and path, with up to three path segments after the version.

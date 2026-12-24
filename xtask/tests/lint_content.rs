@@ -67,6 +67,15 @@ impl Scratch {
         self.git(["add", path]);
     }
 
+    /// Copies this repository's client endpoint cases, so that `cargo xtask pages` can write
+    /// every page.
+    fn with_client_endpoint_cases(&self) {
+        let cases = "tests/acceptance/client-endpoints/cases.json";
+        let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(cases))
+            .expect("cases.json is readable");
+        self.write(cases, &text);
+    }
+
     fn xtask(&self, args: &[&str]) -> Output {
         self.command(env!("CARGO_BIN_EXE_xtask"))
             .args(args)
@@ -481,6 +490,111 @@ fn the_full_check_reports_a_listed_script_that_git_does_not_track() {
         "{}",
         text(&staged)
     );
+}
+
+#[test]
+fn a_table_cell_over_the_limit_fails_both_checks() {
+    let scratch = Scratch::new("long-cell");
+    let cell = "a".repeat(81);
+    scratch.stage("notes.md", &format!("| A |\n|---|\n| {cell} |\n"));
+
+    for args in [&["lint-content"][..], &["lint-content", "--staged"]] {
+        let output = scratch.xtask(args);
+        let out = text(&output);
+        assert!(!output.status.success(), "{out}");
+        assert!(
+            out.contains(
+                "error: notes.md:3: The table cell shows 81 characters, over the limit of 80."
+            ),
+            "{out}"
+        );
+    }
+}
+
+/// The source of the long cell list, which the command compiles in.
+const LONG_CELLS: &str = include_str!("../src/content/cell_length.rs");
+
+/// Each listed page and the number of long cells its entry allows.
+fn long_cell_entries() -> Vec<(&'static str, usize)> {
+    let (_, list) = LONG_CELLS
+        .split_once("const LONG: &[(&str, usize, &str)] = &[")
+        .expect("the list is in its file");
+    let (list, _) = list.split_once("\n];").expect("the list ends");
+    let mut parts = list.split('"').skip(1);
+    let mut entries = Vec::new();
+    while let (Some(page), Some(rest)) = (parts.next(), parts.next()) {
+        let count = rest.split(',').nth(1).expect("an entry has a count");
+        entries.push((page, count.trim().parse().expect("a count is a number")));
+    }
+    entries
+}
+
+#[test]
+fn a_listed_page_passes_with_fewer_long_cells_and_fails_with_more() {
+    let scratch = Scratch::new("long-cell-list");
+    // The list allows this page at most two cells over the limit.
+    let page = "docs/check-tenant-document.md";
+    let row = format!("| {} |\n", "a".repeat(81));
+    let table = |count| format!("| A |\n|---|\n{}", row.repeat(count));
+    // The full check looks at the list only when Git tracks its file, and then
+    // every listed page has to be there. The others keep their whole count.
+    for (listed, count) in long_cell_entries() {
+        scratch.write(listed, &table(count));
+    }
+    scratch.write("xtask/src/content/cell_length.rs", "// The list's file.\n");
+    scratch.git(["add", "."]);
+
+    // A listed page may be generated, and its stub has no sources here, so the full check
+    // reports that. It may report nothing else.
+    for count in [2, 1, 0] {
+        scratch.stage(page, &table(count));
+
+        let out = text(&scratch.xtask(&["lint-content"]));
+        let errors: Vec<&str> = out
+            .lines()
+            .filter(|line| line.starts_with("error: "))
+            .collect();
+        assert!(
+            errors
+                .iter()
+                .all(|error| error.contains(": The page can't be generated")),
+            "{count}: {out}"
+        );
+        let staged = scratch.xtask(&["lint-content", "--staged"]);
+        assert!(staged.status.success(), "{count}: {}", text(&staged));
+    }
+
+    scratch.stage(page, &table(3));
+
+    for args in [&["lint-content"][..], &["lint-content", "--staged"]] {
+        let output = scratch.xtask(args);
+        let out = text(&output);
+        assert!(!output.status.success(), "{out}");
+        assert!(
+            out.contains("error: docs/check-tenant-document.md:5: "),
+            "{out}"
+        );
+        assert!(out.contains("allows at most 2."), "{out}");
+    }
+}
+
+#[test]
+fn the_full_check_reports_a_listed_long_cell_page_that_git_does_not_track() {
+    let scratch = Scratch::new("long-cell-paths");
+    fs::create_dir_all(scratch.dir.join("xtask/src/content"))
+        .expect("the list's folder is created");
+    scratch.stage("xtask/src/content/cell_length.rs", "// The list's file.\n");
+
+    let output = scratch.xtask(&["lint-content"]);
+    let out = text(&output);
+    assert!(!output.status.success(), "{out}");
+    assert!(
+        out.contains("The long cell list names docs/architecture.md, which Git doesn't track."),
+        "{out}"
+    );
+    // The staged check sees only the staged files, so it can't tell.
+    let staged = scratch.xtask(&["lint-content", "--staged"]);
+    assert!(staged.status.success(), "{}", text(&staged));
 }
 
 #[test]
@@ -1069,4 +1183,120 @@ fn a_package_file_that_does_not_parse_is_reported() {
             "package-lock.json",
         ]
     );
+}
+
+/// A YAML file with one table row.
+const WIDGETS_YAML: &str = "\
+tables:
+  reads:
+    item: Route
+    rows:
+      - route: '`GET /widgets`'
+        summary: Lists the widgets.
+        behavior: Returns every widget.
+";
+
+/// The page that holds the table of `WIDGETS_YAML`.
+const WIDGETS_PAGE: &str = "# Widgets\n\n<!-- table:reads:start -->\n<!-- table:reads:end -->\n";
+
+#[test]
+fn a_tables_yaml_file_follows_the_wording_and_link_rules() {
+    let scratch = Scratch::new("operations-page-rules");
+    scratch.with_client_endpoint_cases();
+    scratch.stage(
+        "docs/services/widgets/operations.yaml",
+        &WIDGETS_YAML.replace(
+            "behavior: Returns every widget.",
+            "behavior: Returns every widget yet, as [the guide](missing.md) says.",
+        ),
+    );
+    scratch.write("docs/services/widgets/operations.md", WIDGETS_PAGE);
+    let written = scratch.xtask(&["pages", "."]);
+    assert_eq!(written.status.code(), Some(0), "{}", text(&written));
+    scratch.git(["add", "docs/services/widgets/operations.md"]);
+
+    let checked = scratch.xtask(&["lint-content"]);
+
+    let output = text(&checked);
+    assert_eq!(checked.status.code(), Some(1), "{output}");
+    assert!(
+        output.contains(
+            "error: docs/services/widgets/operations.yaml:7: \"yet\" dates the statement."
+        ),
+        "{output}"
+    );
+    assert!(
+        output.lines().any(|line| line
+            .starts_with("error: docs/services/widgets/operations.yaml:7:")
+            && line.contains("missing.md")),
+        "{output}"
+    );
+}
+
+#[test]
+fn a_table_that_differs_from_its_yaml_file_fails_with_the_command_that_writes_it() {
+    let scratch = Scratch::new("operations-page");
+    scratch.with_client_endpoint_cases();
+    scratch.stage("docs/services/widgets/operations.yaml", WIDGETS_YAML);
+    scratch.write("docs/services/widgets/operations.md", WIDGETS_PAGE);
+    let written = scratch.xtask(&["pages", "."]);
+    assert_eq!(written.status.code(), Some(0), "{}", text(&written));
+    scratch.git(["add", "docs/services/widgets/operations.md"]);
+    let read = || {
+        fs::read_to_string(scratch.dir.join("docs/services/widgets/operations.md"))
+            .expect("the page is there")
+    };
+
+    let current = scratch.xtask(&["lint-content"]);
+    assert_eq!(current.status.code(), Some(0), "{}", text(&current));
+
+    scratch.write(
+        "docs/services/widgets/operations.md",
+        &read().replace("Lists the widgets.", "Lists every widget."),
+    );
+    let message = "The tables differ from what docs/services/widgets/operations.yaml gives. Make the change in docs/services/widgets/operations.yaml and run `cargo xtask pages`.";
+    let stale = scratch.xtask(&["lint-content"]);
+    let output = text(&stale);
+    assert_eq!(stale.status.code(), Some(1), "{output}");
+    assert!(
+        output.contains(&format!(
+            "error: docs/services/widgets/operations.md:1: {message}"
+        )),
+        "{output}"
+    );
+    let checked = scratch.xtask(&["pages", "--check", "."]);
+    let output = text(&checked);
+    assert_eq!(checked.status.code(), Some(1), "{output}");
+    assert!(output.contains(message), "{output}");
+    let rewritten = scratch.xtask(&["pages", "."]);
+    assert!(
+        text(&rewritten).contains("Wrote docs/services/widgets/operations.md."),
+        "{}",
+        text(&rewritten)
+    );
+    let current = scratch.xtask(&["pages", "--check", "."]);
+    let output = text(&current);
+    assert_eq!(current.status.code(), Some(0), "{output}");
+    assert!(
+        output.contains("The generated pages are current."),
+        "{output}"
+    );
+
+    scratch.write(
+        "docs/services/widgets/operations.yaml",
+        &WIDGETS_YAML.replace("        summary: Lists the widgets.\n", ""),
+    );
+    let broken = scratch.xtask(&["lint-content"]);
+    let output = text(&broken);
+    assert_eq!(broken.status.code(), Some(1), "{output}");
+    let problem = "docs/services/widgets/operations.yaml:5: the row has no `summary`. Fix it and run `cargo xtask pages`.";
+    assert!(output.contains(&format!("error: {problem}")), "{output}");
+    let written = read();
+    for args in [&["pages", "--check", "."][..], &["pages", "."][..]] {
+        let refused = scratch.xtask(args);
+        let output = text(&refused);
+        assert_eq!(refused.status.code(), Some(1), "{args:?}: {output}");
+        assert!(output.contains(problem), "{args:?}: {output}");
+        assert_eq!(read(), written, "{args:?}");
+    }
 }

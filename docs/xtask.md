@@ -496,6 +496,10 @@ The factory's `prompts --service-links` check shares only the anchor lookup and 
 
 The table rule applies to the same Markdown files as the link rule. It reads the tables with `tables` from [azure-double-markdown](../crates/azure-double-markdown/src/tables.rs), which reads a page as the [GitHub Flavored Markdown tables extension](https://github.github.com/gfm/#tables-extension-) defines: a table is a header row followed by a delimiter row, such as `|---|---|`, with as many cells, and the rows after them up to an empty line or another block, such as a heading or a fence. A table in a list item or a block quote counts. Each line that starts with `|` outside a code block has to be in a table. Otherwise GitHub renders the line as text with its pipes, as it does when an empty line splits a table, and the rule reports the first line of each such block. The rule also reports a row with another number of cells than its table's header, because GitHub drops the extra cells and leaves missing ones empty. Like GitHub, it splits a row at each `|` without a backslash before it, even in inline code, so write `\|` for a pipe inside a cell. The rule is in [xtask/src/content/tables.rs](../xtask/src/content/tables.rs).
 
+The cell length rule applies to the same Markdown files as the table rule, and reports each table cell that shows more than 80 characters, because a longer cell is hard to read in a column. It counts the characters of the rendered text, which it reads with `cell_texts` from [azure-double-markdown](../crates/azure-double-markdown/src/tables.rs). A link's target, an image, an HTML tag or comment, and the marks of emphasis and inline code don't count, and a table in a code block is no table. Each header cell counts too. The finding names the file, the line, and the length. To fix it, move the detail into a section below the table or into the code's documentation.
+
+A page that keeps longer cells is on the list in [xtask/src/content/cell_length.rs](../xtask/src/content/cell_length.rs), with the most such cells it may have and the reason. A page with more of them fails, and the rule then reports each of its long cells, because it can't tell which one is new. A page with fewer passes, so a change that shortens a cell needs no edit to the list. Lower the number when you can, because a number above the page's count leaves room for new long cells. The full check alone reports an entry that names a file that Git doesn't track.
+
 The pinned source rule applies to every tracked Rust and Markdown file. It reads each link whose target is a `blob` or `tree` URL on `github.com` with a full 40-digit commit, and whose text has the URL's repository and a short commit, such as `azure-rest-api-specs@fa06e2af`. The repository may come with its owner, in emphasis or code marks, or after other words. The URL's commit has to start with the commit in the text. A reader checks the text and opens the URL, so the two have to agree. The rule skips a link to a branch or a tag, and text with another name before the `@`, such as a file name or a version.
 
 The package registry rule keeps committed files on the public registry of their ecosystem, `https://registry.npmjs.org/` for npm, crates.io for Rust, `https://api.nuget.org/v3/index.json` for NuGet, and PyPI for Python. It parses lockfiles, Cargo configuration, and `nuget.config`, so their formatting doesn't change the result, and it reports one that doesn't parse. It reports the `resolved` URL of a package record in a `package-lock.json` or `npm-shrinkwrap.json`, and the `source` of a package in a `Cargo.lock`. In a `.cargo/config.toml` or `.cargo/config`, it reports each `source` or `registries` entry other than `crates-io`, each key under `source.crates-io`, and `registries.crates-io.index`, so other settings for crates.io pass. In a `nuget.config`, it reports a source URL under `packageSources`, and it ignores comments and other sections. It also reports a `registry` setting or a `//` host line in a `.npmrc`, and any URL outside a comment in `requirements*.txt`, `constraints*.txt`, `pip.conf`, or `pip.ini` that names another source. It skips `tests/deny-fixtures`, which names other sources to test `cargo xtask deny`. Another registry can ask for authentication, so a build or a documented command that restores from it fails for a reader without access. If your environment requires another registry, set it when you run the command. The rule is in [xtask/src/content/registries.rs](../xtask/src/content/registries.rs).
@@ -504,7 +508,7 @@ The layout rules keep the workspace quick to build and test as crates and tests 
 
 The cloud name rule keeps the public cloud's hosts out of product code. Each of a cloud's names comes from the cloud profile that Azure Double runs under, which [azure-double-cloud](../crates/azure-double-cloud/src/lib.rs) defines, so a host written into the code would stay the public cloud's under [Azure Double's own cloud](start-azure-double.md#choose-the-addressing). The rule reads every tracked Rust file under a crate's `src` folder, except that crate's files. It reads the file as Rust tokens and reports each literal, such as a string, that holds a public cloud host or a name under one, in any letter case. The hosts come from the public profile: the host of each Resource Manager audience, Microsoft Graph's host, Key Vault's host, the v1.0 issuer host, and the instance discovery host, `management.core.windows.net`, `management.azure.com`, `graph.microsoft.com`, `vault.azure.net`, `sts.windows.net`, and `login.microsoftonline.com`. A name with more labels after the host, such as `management.azure.com.example`, or a longer label before it, such as `my-graph.microsoft.com`, doesn't name it. The rule skips doc comments, each item under `#[cfg(test)]`, and each module file that a `#[cfg(test)] mod <name>;` declaration names, with the files under that module's folder. Test code may name public hosts to check how Azure Double handles them. The rule finds a test module's file from the file that declares it, which the staged check may not see, so only the full check runs this rule. It doesn't check names under `.localhost`. The rule is in [xtask/src/content/cloud_names.rs](../xtask/src/content/cloud_names.rs).
 
-The generated page rule reports each page that [cargo xtask pages](#cargo-xtask-pages) writes when the page differs from what its sources give. Only the full check runs it, because a page's sources lie across the repository.
+The generated page rule reports each page that [cargo xtask pages](#cargo-xtask-pages) writes when the page differs from what its sources give. Only the full check runs it, because a page's sources lie across the repository. For [tables from a YAML file](#tables-from-yaml-files), it reports a marker or a YAML entry that stops a table from being written, at its line.
 
 The test owner rule checks that each file under `crates/azure-double/tests/` has exactly one owner, and only the full check runs it. A service build may change only its service's `paths` in the [service registry](services/services.yaml) and the registry's top-level `shared` list, so a test file that no entry matches fails the build that must change it with `path-not-owned`. The rule reads the registry, and reports each tracked file under that folder that neither a service's `paths` nor `shared` matches, or that more than one of them matches. The finding names the file and, for a file with several owners, each owner, with `shared` for the list. A repository without the registry has no owners to check. The rule is in [xtask/src/content/owners.rs](../xtask/src/content/owners.rs).
 
@@ -643,6 +647,37 @@ The tracked files break the content rules in 1 place.
 $ echo "exit $?"
 exit 1
 ```
+
+### Tables from YAML files
+
+A service page can keep its reference tables in YAML while its prose stays in Markdown. A `.yaml` file directly in a service's folder under [docs/services](services), such as [docs/services/azure-devops/operations.yaml](services/azure-devops/operations.yaml), holds the tables of the page with the same name beside it, such as `operations.md`. Write the page by hand, and mark where each table goes:
+
+```markdown
+<!-- table:reads:start -->
+<!-- table:reads:end -->
+```
+
+The task writes the table between its markers and changes nothing else on the page. It ignores a marker inside a fenced code block, so a page can show one as an example. To change a row, edit the YAML file, run the task and commit both files. [xtask/src/operations.rs](../xtask/src/operations.rs) and its modules write these tables, and the task finds each YAML file, so a new one needs no code.
+
+The YAML file has these keys, and the task fails, naming the file and line, on any other key:
+
+- `statuses`: a list of status labels, each with a `label` and its `meaning`. The table that lists them goes between the markers named `statuses`. Keep each meaning short: the rule on [table cells](#cargo-xtask-lint-content) limits a cell to 80 characters.
+- `tables`: a mapping from each table's name to the table.
+
+A table has an `item`, the heading of its first column, an optional `prefix`, which the page names before the table as the start of each path in it, and `rows`. Each row is a mapping whose first key holds the item, such as ``route: '`GET /path`'``, with a one-line `summary` and an optional `status` from the file's labels. A row may have other fields, each a string or a list of strings, such as `behavior`, `errors`, or `evidence`, which only the YAML file holds. The page shows one line per row, with the item, the summary, the status when any row in the table has one, and a `Details` link to the row's first line in the YAML file, such as `operations.yaml#L43`.
+
+The YAML file is plain YAML without anchors, aliases, tags, or several documents, and its comments are for its readers. A link to a heading on the page names the page, such as `operations.md#policy`, so that it works in the YAML file, and a table on the page shows it as a fragment, such as `#policy`. The wording and link rules of [cargo xtask lint-content](#cargo-xtask-lint-content) apply to the YAML file as they apply to Markdown under `docs/`.
+
+Each table in the file needs its markers on the page, and each pair of markers needs its table. With `--check`, the task fails on each page whose tables differ from what its YAML file gives, naming the page, the YAML file and the command that writes it, and at the line of a marker or a YAML entry that stops a table from being written. In this run, a table was edited by hand:
+
+```console
+$ cargo xtask pages --check
+docs/services/azure-devops/operations.md: The tables differ from what docs/services/azure-devops/operations.yaml gives. Make the change in docs/services/azure-devops/operations.yaml and run `cargo xtask pages`.
+$ echo "exit $?"
+exit 1
+```
+
+The Azure DevOps provider's unit tests also read [operations.yaml](services/azure-devops/operations.yaml), and fail when a registered route has no row or a row names a route that the provider doesn't register.
 
 ## cargo xtask portal-assets
 

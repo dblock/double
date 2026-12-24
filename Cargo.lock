@@ -203,6 +203,7 @@ dependencies = [
  "serde",
  "serde_json",
  "time",
+ "yaml-rust2",
  "zip",
 ]
 
