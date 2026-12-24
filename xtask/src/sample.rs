@@ -173,14 +173,7 @@ fn build_arguments(root: &Path) -> Result<Vec<String>, Box<dyn Error>> {
     let file = root.join("rust-toolchain.toml");
     let toolchain = fs::read_to_string(&file)
         .map_err(|error| format!("could not read {}: {error}", file.display()))?;
-    let toolchain = toolchain
-        .parse::<toml::Table>()
-        .map_err(|error| format!("could not parse {}: {error}", file.display()))?;
-    let channel = toolchain
-        .get("toolchain")
-        .and_then(|table| table.get("channel"))
-        .and_then(toml::Value::as_str)
-        .ok_or_else(|| format!("{} has no toolchain.channel", file.display()))?;
+    let channel = crate::toolchain_channel(&toolchain)?;
     Ok(build_flags(&format!(
         "AZURE_LINUX_IMAGE={}\nRUST_TOOLCHAIN={channel}\n",
         crate::azure_linux_image()
