@@ -64,6 +64,7 @@ The pages run from why to reference. Read down the list, or jump to the one you 
 | [Samples](docs/samples/contoso-dotnet.md) | Small apps that sign a user in against Azure Double with released Azure clients, each started with one command in its own dev container |
 | [Run Azure Double in a Container](docs/container-image.md) | Pin a version, check a release image against its checksums, build the image locally, and import a tenant |
 | [Run Azure Double with Docker](docs/docker.md) | Pull and run the release image with Docker in place of Podman |
+| [Run Azure Double in GitHub Actions](docs/github-actions.md) | Start Azure Double in a job with one step, choose its version, and sign in with the Azure CLI |
 | [Build Azure Double from Source](docs/building.md) | Build, install, and start Azure Double on Linux or Windows, and run a first request against it |
 | [Start Azure Double](docs/start-azure-double.md) | The listeners that `azure-double start` runs and the options that change them |
 | [Manage Azure Double](docs/management.md) | Read and change tenants, fault rules, and the service time, and read the request log, from a command, a script, or an agent |

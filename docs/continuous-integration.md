@@ -9,6 +9,7 @@ GitHub triggers the [CI workflow](../.github/workflows/ci.yml) for pull requests
 | [ci-runtime.yml](../.github/workflows/ci-runtime.yml) | The checks on the engine host |
 | [ci-portal.yml](../.github/workflows/ci-portal.yml) | The built portal pages |
 | [ci-trust-store.yml](../.github/workflows/ci-trust-store.yml) | The trust store tests |
+| [ci-github-action.yml](../.github/workflows/ci-github-action.yml) | The repository's GitHub Action, on x86-64 and arm64 |
 
 To add a job, add it to one of these files, or add a new `ci-*.yml` file and call it from `ci.yml`.
 
@@ -16,7 +17,9 @@ The matrix in `ci-xtask.yml` includes three parallel tasks, each in its own job.
 
 The trigger does not guarantee that every job starts. Runs for the same pull request share a [concurrency group](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency), so a new revision cancels the previous run. Pushes to `main` share a separate group. A new push can replace a waiting run, including its proof job, without canceling the active run.
 
-Each job checks out the commit under test on an Ubuntu runner and uses Podman to run an [Azure Linux](https://learn.microsoft.com/en-us/azure/azure-linux/) 4 container image pinned by digest, in two stages.
+The `GitHub Action` job runs the [repository's action](github-actions.md) on x86-64 and arm64 Ubuntu runners, directly on the runner and with a network. It pulls the release image that the action names, so it tests the action with that release, not the commit's build. It checks that the services answer over HTTPS, that the Azure CLI signs in, that the job's own certificates stay trusted, that the `image` input works, and that an image that exits fails the step.
+
+Each of the other jobs checks out the commit under test on an Ubuntu runner and uses Podman to run an [Azure Linux](https://learn.microsoft.com/en-us/azure/azure-linux/) 4 container image pinned by digest, in two stages.
 
 First, a networked container prepares everything the task needs. As root, it installs the C compiler and linker, Git, `script`, and the `dev` account, and receives a copy of the checkout. As `dev`, it verifies the SHA-256 checksum of `rustup-init`, installs the toolchain pinned in [rust-toolchain.toml](../rust-toolchain.toml) and cargo-deny, and downloads the advisory database and every crate in `Cargo.lock`. Cargo downloads crates from crates.io. Of these jobs, only `cargo xtask ci` needs Node.js and the portal's locked packages. A Podman volume holds the `dev` home directory, including the toolchain, crates and checkout. The job saves the system packages and account in a local image and removes the preparation container. The container, volume and image have names unique to the run, attempt and task. A final step removes them even if the job fails. The workflow caches nothing between runs.
 

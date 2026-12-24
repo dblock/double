@@ -1,0 +1,249 @@
+name: CI GitHub Action
+
+# The CI workflow calls this one, so its jobs are part of the CI run.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  action:
+    name: GitHub Action (${{ matrix.entry.name }})
+    runs-on: ${{ matrix.entry.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        entry:
+          - { name: x86-64, runner: ubuntu-24.04 }
+          - { name: arm64, runner: ubuntu-24.04-arm }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start Azure Double in a job that names no certificate files
+        id: plain
+        uses: ./
+
+      - name: Check the default certificate files
+        env:
+          BUNDLE: ${{ steps.plain.outputs.ca-bundle }}
+          CERTIFICATE: ${{ steps.plain.outputs.certificate }}
+        run: |
+          # The runner's public authorities and the Azure Double root.
+          subjects=$(openssl crl2pkcs7 -nocrl -certfile "$BUNDLE" | openssl pkcs7 -print_certs -noout)
+          test "$(grep -c '^subject=' <<< "$subjects")" -gt 50
+          grep -q 'Azure Double Local Root' <<< "$subjects"
+          test "$SSL_CERT_FILE" = "$BUNDLE"
+          test "$REQUESTS_CA_BUNDLE" = "$BUNDLE"
+          test "$NODE_EXTRA_CA_CERTS" = "$CERTIFICATE"
+
+      - name: Check the addresses that the action returns
+        env:
+          PORTAL_URL: ${{ steps.plain.outputs.portal-url }}
+          RESOURCE_MANAGER_URL: ${{ steps.plain.outputs.resource-manager-url }}
+          AUTHORITY_URL: ${{ steps.plain.outputs.authority-url }}
+          GRAPH_URL: ${{ steps.plain.outputs.graph-url }}
+          KEY_VAULT_URL: ${{ steps.plain.outputs.key-vault-url }}
+        run: |
+          status=$(curl --fail --silent "${PORTAL_URL}api/status")
+          test "$(jq --raw-output .cloud.resourceManager <<< "$status")" = "$RESOURCE_MANAGER_URL"
+          test "$(jq --raw-output .cloud.authority <<< "$status")" = "$AUTHORITY_URL"
+          test "$(jq --raw-output .cloud.graph <<< "$status")" = "$GRAPH_URL"
+          # The status doesn't name Key Vault, so call it. curl fails when the handshake does.
+          test "$KEY_VAULT_URL" = https://localhost:7404
+          curl --silent --output /dev/null "$KEY_VAULT_URL"
+
+      - name: Name certificate files that the action must keep
+        run: |
+          # Three private authorities, each in a file that ends without a newline.
+          for name in ssl requests node; do
+            openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj "/CN=job-$name" \
+              -keyout /dev/null -out "$RUNNER_TEMP/$name.pem" 2> /dev/null
+            printf '%s' "$(cat "$RUNNER_TEMP/$name.pem")" > "$RUNNER_TEMP/$name.pem"
+          done
+          {
+            echo "SSL_CERT_FILE=$RUNNER_TEMP/ssl.pem"
+            echo "REQUESTS_CA_BUNDLE=$RUNNER_TEMP/requests.pem"
+            echo "NODE_EXTRA_CA_CERTS=$RUNNER_TEMP/node.pem"
+          } >> "$GITHUB_ENV"
+
+      - name: Remove the earlier container
+        run: podman rm --force azure-double
+
+      - name: Start Azure Double with the action
+        id: double
+        uses: ./
+
+      - name: Check the returned container ID
+        env:
+          CONTAINER: ${{ steps.double.outputs.container-id }}
+        run: test "$(podman inspect --format '{{.Id}}' azure-double)" = "$CONTAINER"
+
+      - name: Call the HTTPS services without naming a certificate
+        env:
+          GRAPH_URL: ${{ steps.double.outputs.graph-url }}
+          CERTIFICATE: ${{ steps.double.outputs.certificate }}
+        run: |
+          test -s "$CERTIFICATE"
+          # 501 is the answer for a path that no provider serves, so the handshake worked.
+          status=$(curl --silent --output /dev/null --write-out '%{http_code}' "$GRAPH_URL")
+          test "$status" = 501
+          status=$(node --eval 'fetch(process.env.GRAPH_URL).then((response) => console.log(response.status))')
+          test "$status" = 501
+
+      - name: Sign in with the Azure CLI of the runner
+        env:
+          AZURE_CORE_INSTANCE_DISCOVERY: 'false'
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/azure-cli
+        run: |
+          podman exec azure-double azure-double init --directory /tmp/seed
+          podman exec azure-double azure-double tenant import --document /tmp/seed/tenant.json
+          az cloud register --name AzureDouble --endpoint-resource-manager https://localhost:7401/ --endpoint-active-directory https://localhost:7402 --endpoint-active-directory-resource-id https://management.core.windows.net/ --endpoint-microsoft-graph-resource-id https://localhost:7403/ --skip-endpoint-discovery
+          az cloud set --name AzureDouble
+          az login --service-principal --username 33333333-3333-4333-8333-333333333333 --password not-a-real-secret --tenant 11111111-1111-4111-8111-111111111111 --output none
+          test "$(az account list --query '[0].name' --output tsv)" = 'Contoso Test'
+
+      - name: Check that every certificate survived
+        env:
+          BUNDLE: ${{ steps.double.outputs.ca-bundle }}
+        run: |
+          subjects() {
+            openssl crl2pkcs7 -nocrl -certfile "$1" | openssl pkcs7 -print_certs -noout
+          }
+          bundle=$(subjects "$BUNDLE")
+          grep -q 'job-ssl' <<< "$bundle"
+          grep -q 'job-requests' <<< "$bundle"
+          # The job names both bundles, so the runner's authorities stay out.
+          test "$(grep -c '^subject=' <<< "$bundle")" = 3
+          extra=$(subjects "$NODE_EXTRA_CA_CERTS")
+          grep -q 'job-node' <<< "$extra"
+          test "$(grep -c '^subject=' <<< "$extra")" = 2
+
+      - name: Remove the earlier container
+        run: podman rm --force azure-double
+
+      - name: Start Azure Double in a job that names one bundle
+        id: one
+        uses: ./
+        env:
+          SSL_CERT_FILE: ${{ runner.temp }}/ssl.pem
+          REQUESTS_CA_BUNDLE: ''
+
+      - name: Check that the runner's authorities stay in
+        env:
+          BUNDLE: ${{ steps.one.outputs.ca-bundle }}
+        run: |
+          subjects=$(openssl crl2pkcs7 -nocrl -certfile "$BUNDLE" | openssl pkcs7 -print_certs -noout)
+          test "$(grep -c '^subject=' <<< "$subjects")" -gt 50
+          grep -q 'job-ssl' <<< "$subjects"
+
+      - name: Build images for the image input
+        run: |
+          release=$(yq '.inputs.image.default' action.yml)
+          printf 'FROM %s\n' "$release" | podman build --tag localhost/azure-double-named -
+          printf 'FROM %s\nCMD ["no-such-command"]\n' "$release" |
+            podman build --tag localhost/azure-double-exits -
+          # This one keeps running and listens only inside its container.
+          printf 'FROM %s\nCMD ["start"]\n' "$release" |
+            podman build --tag localhost/azure-double-unreachable -
+
+      - name: Remove the earlier container
+        run: podman rm --force azure-double
+
+      - name: Start a named image
+        uses: ./
+        with:
+          image: localhost/azure-double-named
+
+      - name: Check that the named image runs
+        run: test "$(podman inspect --format '{{.ImageName}}' azure-double)" = localhost/azure-double-named:latest
+
+      - name: Remove it and note the time before the failing start
+        run: |
+          podman rm --force azure-double
+          echo "SINCE=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Start an image that exits
+        id: exits
+        continue-on-error: true
+        uses: ./
+        with:
+          image: localhost/azure-double-exits
+
+      - name: Check that the action failed and removed the container
+        env:
+          OUTCOME: ${{ steps.exits.outcome }}
+        run: |
+          test "$OUTCOME" = failure
+          died=$(podman events --stream=false --since "$SINCE" --filter event=died --format '{{.Image}}')
+          grep -q 'localhost/azure-double-exits' <<< "$died"
+          if podman container exists azure-double; then
+            echo "The failed start left its container."
+            exit 1
+          fi
+
+      - name: Start an image that never becomes ready
+        id: unready
+        continue-on-error: true
+        uses: ./
+        with:
+          image: localhost/azure-double-unreachable
+
+      - name: Check that the deadline failed the step
+        env:
+          OUTCOME: ${{ steps.unready.outcome }}
+        run: |
+          test "$OUTCOME" = failure
+          if podman container exists azure-double; then
+            echo "The failed start left its container."
+            exit 1
+          fi
+
+      - name: Create a container that the action didn't start
+        run: |
+          id=$(podman create --name azure-double "$(yq '.inputs.image.default' action.yml)")
+          echo "OTHER=$id" >> "$GITHUB_ENV"
+
+      - name: Start while that container has the name
+        id: collides
+        continue-on-error: true
+        uses: ./
+
+      - name: Check that the other container survived
+        env:
+          OUTCOME: ${{ steps.collides.outcome }}
+          CONTAINER: ${{ steps.collides.outputs.container-id }}
+        run: |
+          test "$OUTCOME" = failure
+          # A cleanup step has no ID, so it can't remove the other container.
+          test -z "$CONTAINER"
+          test "$(podman inspect --format '{{.Id}}' azure-double)" = "$OTHER"
+
+      - name: Take a port that the action needs
+        run: |
+          podman rm --force azure-double
+          python3 -I -m http.server 7404 --bind 127.0.0.1 > /dev/null 2>&1 &
+          echo "HOLDER=$!" >> "$GITHUB_ENV"
+          curl --fail --silent --output /dev/null --retry 10 --retry-connrefused http://127.0.0.1:7404/
+
+      - name: Start with a port in use
+        id: taken
+        continue-on-error: true
+        uses: ./
+
+      - name: Check that this failed start left no container
+        env:
+          OUTCOME: ${{ steps.taken.outcome }}
+        run: |
+          test "$OUTCOME" = failure
+          if podman container exists azure-double; then
+            echo "The failed start left its container."
+            exit 1
+          fi
+          kill "$HOLDER"

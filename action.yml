@@ -1,0 +1,116 @@
+name: Start Azure Double
+description: Start Azure Double in a container, wait until it is ready, and make later steps trust its certificate.
+
+inputs:
+  image:
+    description: The Azure Double release image to run.
+    default: ghcr.io/azure/double:0.1.0@sha256:4f938f596106fb9abef906791beb670edd07b20953c80d48e324e2a39740bd55
+
+outputs:
+  portal-url:
+    description: The address of the portal and the readiness endpoint.
+    value: http://127.0.0.1:7400/
+  resource-manager-url:
+    description: The address of Azure Resource Manager.
+    value: https://localhost:7401/
+  authority-url:
+    description: The address of the Microsoft Entra sign-in authority.
+    value: https://localhost:7402
+  graph-url:
+    description: The address of Microsoft Graph.
+    value: https://localhost:7403/
+  key-vault-url:
+    description: The address of Azure Key Vault.
+    value: https://localhost:7404
+  certificate:
+    description: The path of the root certificate of this Azure Double.
+    value: ${{ steps.start.outputs.certificate }}
+  ca-bundle:
+    description: The path of the bundle that SSL_CERT_FILE and REQUESTS_CA_BUNDLE name.
+    value: ${{ steps.start.outputs.ca-bundle }}
+  container-id:
+    description: The ID of the container that this step created, to remove it by. A failed step sets none.
+    value: ${{ steps.start.outputs.container-id }}
+
+runs:
+  using: composite
+  steps:
+    - id: start
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: |
+        if [[ $RUNNER_OS != Linux ]]; then
+          echo "::error::The Azure Double action runs on Linux runners only."
+          exit 1
+        fi
+
+        # The container keeps this name, so a container that already has it isn't this run's to
+        # replace or remove.
+        if podman container exists azure-double; then
+          echo "::error::A container named azure-double already exists. Remove it first."
+          exit 1
+        fi
+
+        # A start that fails at any step prints the log of the container that this run created, and
+        # removes it. Podman writes that container's ID to the file.
+        id_file=$(mktemp -d "$RUNNER_TEMP/azure-double-id.XXXXXX")/id
+        clean_up() {
+          local status=$?
+          if ((status != 0)); then
+            echo "::error::Azure Double did not start."
+            if [[ -s $id_file ]]; then
+              echo "The container's log follows."
+              podman logs "$(< "$id_file")" || true
+              podman rm --force --ignore "$(< "$id_file")" > /dev/null
+            fi
+          fi
+        }
+        trap clean_up EXIT
+
+        podman run --detach --name azure-double --cidfile "$id_file" --read-only --pull=newer \
+          --publish 127.0.0.1:7400-7404:7400-7404 "$IMAGE" > /dev/null
+
+        for ((attempt = 1; ; attempt++)); do
+          answer=$(curl --fail --silent --max-time 2 http://127.0.0.1:7400/api/status) || answer=
+          [[ $answer == *'"status":"ready"'* ]] && break
+          if ((attempt == 60)) || [[ $(podman inspect --format '{{.State.Running}}' azure-double) != true ]]; then
+            echo "Azure Double did not become ready."
+            exit 1
+          fi
+          sleep 1
+        done
+
+        directory=$(mktemp -d "$RUNNER_TEMP/azure-double.XXXXXX")
+        certificate=$directory/root.pem
+        bundle=$directory/ca-bundle.pem
+        podman exec azure-double azure-double certificate export > "$certificate"
+        # A job that already names its own bundles or extra certificates keeps them. The runner's
+        # bundle stays in unless the job names both bundles. awk ends each file with a newline.
+        sources=()
+        if [[ -z ${SSL_CERT_FILE:-} || -z ${REQUESTS_CA_BUNDLE:-} ]]; then
+          sources+=(/etc/ssl/certs/ca-certificates.crt)
+        fi
+        if [[ -n ${SSL_CERT_FILE:-} ]]; then
+          sources+=("$SSL_CERT_FILE")
+        fi
+        if [[ -n ${REQUESTS_CA_BUNDLE:-} && $REQUESTS_CA_BUNDLE != "${SSL_CERT_FILE:-}" ]]; then
+          sources+=("$REQUESTS_CA_BUNDLE")
+        fi
+        awk 1 "${sources[@]}" "$certificate" > "$bundle"
+        extra=$certificate
+        if [[ -n ${NODE_EXTRA_CA_CERTS:-} ]]; then
+          extra=$directory/node-extra.pem
+          awk 1 "$NODE_EXTRA_CA_CERTS" "$certificate" > "$extra"
+        fi
+
+        {
+          echo "SSL_CERT_FILE=$bundle"
+          echo "REQUESTS_CA_BUNDLE=$bundle"
+          echo "NODE_EXTRA_CA_CERTS=$extra"
+        } >> "$GITHUB_ENV"
+        {
+          echo "certificate=$certificate"
+          echo "ca-bundle=$bundle"
+          echo "container-id=$(< "$id_file")"
+        } >> "$GITHUB_OUTPUT"

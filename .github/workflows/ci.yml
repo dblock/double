@@ -26,3 +26,5 @@ jobs:
     uses: ./.github/workflows/ci-portal.yml
   trust-store:
     uses: ./.github/workflows/ci-trust-store.yml
+  github-action:
+    uses: ./.github/workflows/ci-github-action.yml

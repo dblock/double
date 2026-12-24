@@ -163,6 +163,8 @@ The README's and the Docker page's installation blocks pull `ghcr.io/azure/doubl
 
 The versions that the documentation prints for Azure Double, such as the `0.1.1-dev` of a source build, follow the manifest. The `[[version-references]]` entries of [rcr.toml](../rcr.toml) list them, so the release commit sets them to the release version and the commit that starts the next version sets them to that one. `cargo test -p xtask --test doc_versions` checks that every entry matches and holds the manifest's version, and that no version that the documentation prints is missing from the list. A new example that prints a version fails it until `rcr.toml` lists the example. The `-next.<n>` examples name the build of a version that the text states, so they stay as written.
 
+The [GitHub Action](github-actions.md) runs the release image that the `image` default in [action.yml](../action.yml) names. A release doesn't change it, so after a stable release, set it to the new version and its digest through a pull request.
+
 The first push creates the package. Check in the repository's package settings that it is public and linked to the repository, and ask an organization owner when it isn't. If the push fails after the GitHub Release exists, follow [Recover a failed run](#recover-a-failed-run): rerunning publishes only what the registry lacks.
 
 ## Next pre-releases
