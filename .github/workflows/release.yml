@@ -347,6 +347,19 @@ jobs:
           cargo xtask package --merge "$RUNNER_TEMP/linux-x86-64" --merge "$RUNNER_TEMP/linux-arm64" \
             --out-dir "$RUNNER_TEMP/release-files"
 
+      # The release publishes this list of the third-party code that the files ship, and signs it
+      # for each file and image. rcr.toml names it.
+      - name: List what the release ships
+        run: cargo xtask sbom --output "$RUNNER_TEMP/sbom/azure-double.spdx.json"
+
+      - name: Upload the software bill of materials for the release job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: ${{ runner.temp }}/sbom/azure-double.spdx.json
+          if-no-files-found: error
+          overwrite: true
+
       # The release job's package command downloads these files by name and attaches them
       # unchanged, after it checks them against SHA256SUMS.
       - name: Upload the checked files for the release job
@@ -401,6 +414,9 @@ jobs:
       contents: write
       # The first push creates the ghcr.io/azure/double package, and later pushes write to it.
       packages: write
+      # The release tool signs the attestations, before it publishes anything.
+      attestations: write
+      id-token: write
     uses: dblock/rust-crate-release/.github/workflows/release.yml@05b5cbfc8f6b5a938ec55d5aec911bd7f8f058de # v0.8.0
     with:
       tool-ref: 05b5cbfc8f6b5a938ec55d5aec911bd7f8f058de # v0.8.0
@@ -421,3 +437,6 @@ jobs:
       # release tool requires to be the channel's next build.
       version: ${{ needs.source.outputs.version }}
       dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+      # Dispatched releases only. A next pre-release builds a commit that the source job makes,
+      # which the provenance can't name. A dry run signs nothing.
+      attestations: ${{ github.event_name == 'workflow_dispatch' && 'build-provenance sbom' || '' }}
