@@ -347,8 +347,8 @@ jobs:
           cargo xtask package --merge "$RUNNER_TEMP/linux-x86-64" --merge "$RUNNER_TEMP/linux-arm64" \
             --out-dir "$RUNNER_TEMP/release-files"
 
-      # The release job's package command downloads these files by name and attaches them
-      # unchanged, after it checks them against SHA256SUMS.
+      # The release job downloads these files by name, as rcr.toml's download tables say, and
+      # attaches them unchanged, after it checks them against SHA256SUMS.
       - name: Upload the checked files for the release job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -357,6 +357,21 @@ jobs:
           if-no-files-found: error
           overwrite: true
           compression-level: 0
+
+      # The release job requires its release commit to have this tree, so the tag holds the
+      # source of the files. This is the tree of the commit that both build jobs built.
+      - name: Write the tree of the built commit
+        run: |
+          mkdir "$RUNNER_TEMP/built-tree"
+          git rev-parse 'HEAD^{tree}' > "$RUNNER_TEMP/built-tree/tree"
+
+      - name: Upload the tree for the release job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-tree
+          path: ${{ runner.temp }}/built-tree/tree
+          if-no-files-found: error
+          overwrite: true
 
       # Look after the builds so CI has time to finish while they run.
       - name: Select release validation
@@ -410,9 +425,9 @@ jobs:
       runs-on: ubuntu-24.04
       container: ${{ needs.release-files.outputs.container }}
       # Runs before checkout, so it installs only what checkout, the Cargo cache, the release
-      # tool's build, and the package command's download need. The setup command then installs
+      # tool's build, and the artifact check need. The setup command then installs
       # the rest from xtask/ci/prepare.sh.
-      system-setup-command: '["tdnf", "install", "-y", "ca-certificates", "gcc", "git", "glibc-devel", "gzip", "jq", "tar", "unzip"]'
+      system-setup-command: '["tdnf", "install", "-y", "ca-certificates", "gcc", "git", "glibc-devel", "gzip", "jq", "tar"]'
       setup-command: '["bash", "xtask/ci/prepare.sh", "system", "tools"]'
       # Reuse CI only for a verified source commit. An empty command keeps rcr.toml's full suite.
       # The package command also requires the release commit to have the built commit's tree.

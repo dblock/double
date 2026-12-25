@@ -6,46 +6,23 @@ validation = [["cargo", "xtask", "ci"]]
 # channel build from the build commit with the build's version. Each job runs
 # cargo xtask artifact-check on its architecture's files. The release-files job merges the
 # checked files, and uploads them as the release-files artifact of the run.
-# This command downloads them with the release job's token, which needs actions: read, into an
-# empty directory. It builds nothing, so the release attaches the files that passed the checks.
-# It also stops unless the release commit, HEAD, has the tree of the commit that the files were
-# built from: the dispatched commit, or for a channel build the commit in the build-source
-# artifact. So the tag holds the source of the files.
+# The release tool downloads them with the release job's token, which needs actions: read, into an
+# empty directory, after it creates the release commit. Nothing is built again, so the release
+# attaches the files that passed the checks. The package command stops unless the release commit,
+# HEAD, has the tree of the commit that the files were built from, which the release-files job
+# writes as the built-tree artifact. So the tag holds the source of the files.
 package-command = [
   "bash",
   "-euo",
   "pipefail",
   "-c",
   '''
-  download=$(mktemp -d)
-  artifact() {
-    curl --proto '=https' --tlsv1.2 --fail --silent --show-error \
-      --header "Authorization: Bearer $GITHUB_TOKEN" --header "Accept: application/vnd.github+json" \
-      --output "$download/$1.json" \
-      "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$1"
-    url=$(jq --raw-output --arg name "$1" 'if .total_count == 1 then .artifacts[0].archive_download_url
-      else error("The run has \(.total_count) artifacts named \($name), not 1.") end' \
-      "$download/$1.json")
-    curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
-      --header "Authorization: Bearer $GITHUB_TOKEN" --output "$download/$1.zip" "$url"
-  }
-  if [[ $GITHUB_EVENT_NAME == workflow_run ]]; then
-    artifact build-source
-    unzip -q "$download/build-source.zip" -d "$download/build-source"
-    git fetch --quiet --no-tags "$download/build-source/source.bundle" HEAD
-    built=FETCH_HEAD
-  else
-    built=$GITHUB_SHA
-  fi
-  if [[ $(git rev-parse "$built^{tree}") != $(git rev-parse "HEAD^{tree}") ]]; then
-    printf 'The release commit %s has another tree than %s, which the files were built from.\n' \
-      "$(git rev-parse HEAD)" "$(git rev-parse "$built")"
+  built=$(cat target/built-tree/tree)
+  if [[ $built != $(git rev-parse "HEAD^{tree}") ]]; then
+    printf 'The release commit %s does not have tree %s, which the files were built from.\n' \
+      "$(git rev-parse HEAD)" "$built"
     exit 1
   fi
-  artifact release-files
-  rm -rf target/release-assets
-  mkdir -p target/release-assets
-  unzip -q "$download/release-files.zip" -d target/release-assets
   ''',
 ]
 # The release job's container can't start Podman, so the build jobs run
@@ -82,9 +59,18 @@ artifact-check-command = [
   "{artifact-directory}",
   "{release-version}",
 ]
-# Selects every file the package command downloaded. The check command requires exactly the
+# Selects every downloaded release file. The check command requires exactly the
 # release's files.
 assets = ["target/release-assets/*"]
+
+# The artifacts of the workflow run that the release-files job uploaded.
+[[download]]
+artifact = "built-tree"
+into = "target/built-tree"
+
+[[download]]
+artifact = "release-files"
+into = "target/release-assets"
 
 # The versions that the documentation prints for Azure Double follow the manifest: a release
 # sets them to the release version, and the commit that starts the next version sets them to that.
