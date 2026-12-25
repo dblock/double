@@ -1,4 +1,4 @@
-publication = ["github", "container"]
+destinations = ["github", "container"]
 changelog-format = "github-release-notes"
 manifest = "crates/azure-double/Cargo.toml"
 validation = [["cargo", "xtask", "ci"]]
@@ -139,7 +139,7 @@ pattern = 'azure-double (\d+\.\d+\.\d+(?:-next\.\d+)?)(?:`|$)'
 # ghcr.io/azure/double:<version>, with the tags <major>.<minor> and latest. The images are the
 # files that the build jobs built and artifact-check ran. The release job logs in with its
 # GITHUB_TOKEN, which has packages: write. A pre-release, such as 0.1.0-next.3, publishes none.
-[[container]]
+[[containers]]
 registry = "ghcr.io"
 repository = "azure/double"
 images = ["*-linux-amd64.tar.gz", "*-linux-arm64.tar.gz"]

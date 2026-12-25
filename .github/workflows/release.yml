@@ -59,7 +59,7 @@ jobs:
       # The dispatched commit, or the commit that the CI run tested, which can be behind main.
       TESTED: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
       # The rust-crate-release revision that the release job's uses line and tool-ref pin.
-      RCR_REF: 0e0a688c1521deb743769948dfd315c8fea9b571 # v0.5.0
+      RCR_REF: 7e423b319419aaafa990295db988bd18f599b401 # v0.7.0
     steps:
       - name: Check out the tested commit
         if: github.event_name == 'workflow_run'
@@ -401,9 +401,9 @@ jobs:
       contents: write
       # The first push creates the ghcr.io/azure/double package, and later pushes write to it.
       packages: write
-    uses: dblock/rust-crate-release/.github/workflows/release.yml@0e0a688c1521deb743769948dfd315c8fea9b571 # v0.5.0
+    uses: dblock/rust-crate-release/.github/workflows/release.yml@7e423b319419aaafa990295db988bd18f599b401 # v0.7.0
     with:
-      tool-ref: 0e0a688c1521deb743769948dfd315c8fea9b571 # v0.5.0
+      tool-ref: 7e423b319419aaafa990295db988bd18f599b401 # v0.7.0
       # The channel in rust-toolchain.toml, and the CI job's runner and image, the one in
       # xtask/ci/azure-linux-image. The release-files job reads both files.
       toolchain: ${{ needs.release-files.outputs.toolchain }}
