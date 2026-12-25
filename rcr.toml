@@ -13,9 +13,9 @@ sbom = { generate = "cyclonedx", include = ["target/sbom/portal.cdx.json", "targ
 # The release workflow's build jobs build the release files from the tested commit. Each job runs
 # cargo xtask artifact-check on its architecture's files. The release-files job merges the
 # checked files, and uploads them as the release-files artifact of the run.
-# This command downloads them with the release job's token, which needs actions: read, into an
-# empty directory. It builds nothing, so the release attaches the files that passed the checks.
-# It stops unless HEAD, which the release tags, is the commit that the files were built from.
+# The release tool downloads them with the release job's token, which needs actions: read, into an
+# empty directory. Nothing is built again, so the release attaches the files that passed the checks.
+# This command stops unless HEAD, which the release tags, is the commit that the files were built from.
 package-command = [
   "bash",
   "-euo",
@@ -31,24 +31,6 @@ package-command = [
     echo "The commit to release is $head, but the files were built from $built."
     exit 1
   fi
-  download=$(mktemp -d)
-  artifact() {
-    curl --proto '=https' --tlsv1.2 --fail --silent --show-error \
-      --header "Authorization: Bearer $GITHUB_TOKEN" --header "Accept: application/vnd.github+json" \
-      --output "$download/$1.json" \
-      "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$1"
-    url=$(jq --raw-output --arg name "$1" 'if .total_count == 1 then .artifacts[0].archive_download_url
-      else error("The run has \(.total_count) artifacts named \($name), not 1.") end' \
-      "$download/$1.json")
-    curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
-      --header "Authorization: Bearer $GITHUB_TOKEN" --output "$download/$1.zip" "$url"
-  }
-  artifact release-files
-  artifact sbom
-  rm -rf target/release-assets target/sbom
-  mkdir -p target/release-assets target/sbom
-  unzip -q "$download/release-files.zip" -d target/release-assets
-  unzip -q "$download/sbom.zip" -d target/sbom
   ''',
 ]
 # The release job's container can't start Podman, so the build jobs run
@@ -86,9 +68,18 @@ artifact-check-command = [
   "{artifact-directory}",
   "{release-version}",
 ]
-# Selects every file the package command downloaded. The check command requires exactly the
+# Selects every downloaded release file. The check command requires exactly the
 # release's files.
 assets = ["target/release-assets/*"]
+
+# The artifacts of the workflow run that the release-files job uploaded.
+[[download]]
+artifact = "release-files"
+into = "target/release-assets"
+
+[[download]]
+artifact = "sbom"
+into = "target/sbom"
 
 # A stable release also publishes its two container images as one multi-architecture image,
 # ghcr.io/azure/double:<version>, with the tags <major>.<minor> and latest. The images are the
