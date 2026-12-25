@@ -6,9 +6,10 @@ manifest = "crates/azure-double/Cargo.toml"
 branch-updates = "none"
 tag-updates = "none"
 validation = [["cargo", "xtask", "ci"]]
-# The list of third-party code that the files ship, from the release-files job. The release tool
-# attaches it to the GitHub Release, lists it in the inventory, and signs it.
-sbom = "target/sbom/azure-double.spdx.json"
+# The release tool writes the bill of materials, sbom.cdx.json, with the crate's dependencies and
+# the images, and adds the two files that the release-files job writes. It attaches the result to
+# the GitHub Release, lists it in the inventory, and signs it.
+sbom = { generate = "cyclonedx", include = ["target/sbom/portal.cdx.json", "target/sbom/linked.cdx.json"] }
 # The release workflow's build jobs build the release files from the tested commit. Each job runs
 # cargo xtask artifact-check on its architecture's files. The release-files job merges the
 # checked files, and uploads them as the release-files artifact of the run.
@@ -79,7 +80,7 @@ artifact-check-command = [
   selected=$(jq --raw-output '.assets[].filename' "azure-double-$version.assets.json" | sort)
   compare "SHA256SUMS lists" "$listed" "$expected"
   compare "The inventory lists" "$selected" \
-    "$(printf '%s\nSHA256SUMS\nazure-double.spdx.json\n' "$expected" | sort)"
+    "$(printf '%s\nSHA256SUMS\nsbom.cdx.json\n' "$expected" | sort)"
   ''',
   "bash",
   "{artifact-directory}",

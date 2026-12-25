@@ -175,7 +175,8 @@ Tasks:
                  fails on a stale built file under portal/extensions
   run            Manage one worktree's hermetic run (cargo xtask run for usage)
   sbom --output <file>
-                 Write the SPDX bill of materials of the release build
+                 List the libraries that a release links and no lockfile
+                 names, for its bill of materials
   sample <name> build|test|run|infra
                  Build the dev container image of a sample, or build it and
                  run the sample's tests in it with no network, with Podman.
