@@ -137,8 +137,7 @@ fn the_package_command_stops_unless_head_is_the_commit_of_the_files() {
         .last()
         .and_then(toml::Value::as_str)
         .expect("a script");
-    let script =
-        format!("git() {{ echo \"$HEAD\"; }}\ncurl() {{ echo downloads; exit 3; }}\n{command}");
+    let script = format!("git() {{ echo \"$HEAD\"; }}\n{command}");
     let other = "abcdef0123456789abcdef0123456789abcdef01";
     // The commit of a workflow_run is the one that CI tested, not GITHUB_SHA.
     for (event, sha) in [("workflow_dispatch", TESTED), ("workflow_run", other)] {
@@ -148,20 +147,14 @@ fn the_package_command_stops_unless_head_is_the_commit_of_the_files() {
             format!("{{\"workflow_run\":{{\"head_sha\":\"{TESTED}\"}}}}"),
         )
         .expect("the event is written");
-        for (head, code, expected) in [
-            (TESTED, 3, "downloads"),
-            (other, 1, "but the files were built from"),
-        ] {
+        for (head, code, expected) in [(TESTED, 0, ""), (other, 1, "but the files were built from")]
+        {
             let output = bash(
                 &scratch,
                 &script,
                 &[
                     ("GITHUB_EVENT_NAME", event),
                     ("GITHUB_SHA", sha),
-                    ("GITHUB_TOKEN", "fictional-token"),
-                    ("GITHUB_API_URL", "https://api.example.invalid"),
-                    ("GITHUB_REPOSITORY", "example/double"),
-                    ("GITHUB_RUN_ID", "1"),
                     ("HEAD", head),
                 ],
             );
