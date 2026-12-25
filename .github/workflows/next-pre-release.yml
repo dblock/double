@@ -1,0 +1,68 @@
+name: Next pre-release
+run-name: Next pre-release of ${{ github.event.workflow_run.head_sha }}
+
+# A push to main whose CI run passes starts a build of the next pre-release channel.
+# GitHub runs this trigger from the workflow file on the default branch.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check the tested commit
+    # A build starts only from a successful CI run of a push to the default branch of this
+    # repository, never of a fork.
+    if: >-
+      github.repository == 'Azure/double'
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+      && github.event.workflow_run.head_branch == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      builds: ${{ steps.compare.outputs.builds }}
+    steps:
+      - name: Check out this workflow's commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      # The build runs this commit's release.yml, but the tested commit can be older than a change
+      # of it. The tested commit's rcr.toml and xtask are then written for the earlier release.yml,
+      # and can fail with this one. Such a commit gets no build.
+      - name: Compare the release workflows
+        id: compare
+        env:
+          TESTED: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          git fetch --quiet --no-tags --depth 1 origin "$TESTED"
+          if git diff --quiet "$TESTED" HEAD -- .github/workflows/release.yml; then
+            echo "builds=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "builds=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping $TESTED. Its release.yml differs from the one that this run uses."
+          fi
+
+  build:
+    name: Build
+    needs: check
+    if: needs.check.outputs.builds == 'true'
+    # Builds run one at a time, and a running one always finishes. A newer build replaces one that
+    # is still waiting. A run enters the queue here, after the check, so a run that builds nothing
+    # can't replace a waiting build. A skipped job gets its own group for the same reason.
+    concurrency:
+      group: ${{ needs.check.outputs.builds == 'true' && 'Release-next' || github.run_id }}
+      cancel-in-progress: false
+    # The most that any job of release.yml needs. Each of its jobs takes only its own part.
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+    uses: ./.github/workflows/release.yml
