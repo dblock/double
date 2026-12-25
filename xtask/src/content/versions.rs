@@ -41,6 +41,10 @@ const ACTIONS: &[(&str, &str)] = &[
         "actions/download-artifact",
         "It downloads only artifacts of the run.",
     ),
+    (
+        "actions/setup-node",
+        "Its node-version input pins the Node.js release it downloads, which includes npm.",
+    ),
     ("actions/upload-artifact", "It downloads nothing."),
     (
         "dblock/rust-crate-release",

@@ -2,9 +2,10 @@ destinations = ["github", "container"]
 changelog-format = "github-release-notes"
 manifest = "crates/azure-double/Cargo.toml"
 validation = [["cargo", "xtask", "ci"]]
-# The list of third-party code that the files ship, from the release-files job. The release tool
-# attaches it to the GitHub Release, lists it in the inventory, and signs it.
-sbom = "target/sbom/azure-double.spdx.json"
+# The release tool writes the bill of materials, sbom.cdx.json, with the crate's dependencies and
+# the images, and adds the two files that the release-files job writes. It attaches the result to
+# the GitHub Release, lists it in the inventory, and signs it.
+sbom = { generate = "cyclonedx", include = ["target/sbom/portal.cdx.json", "target/sbom/linked.cdx.json"] }
 # The release workflow's build jobs build the release files from the dispatched commit, or for a
 # channel build from the build commit with the build's version. Each job runs
 # cargo xtask artifact-check on its architecture's files. The release-files job merges the
@@ -82,7 +83,7 @@ artifact-check-command = [
   selected=$(jq --raw-output '.assets[].filename' "azure-double-$version.assets.json" | sort)
   compare "SHA256SUMS lists" "$listed" "$expected"
   compare "The inventory lists" "$selected" \
-    "$(printf '%s\nSHA256SUMS\nazure-double.spdx.json\n' "$expected" | sort)"
+    "$(printf '%s\nSHA256SUMS\nsbom.cdx.json\n' "$expected" | sort)"
   ''',
   "bash",
   "{artifact-directory}",
@@ -97,6 +98,15 @@ assets = ["target/release-assets/*"]
 # The capture takes a `-next.<n>` too, so a pre-release build that has set them can set them again.
 # A test lists every reference, checks each against the manifest, and finds the versions that no
 # reference covers. The `-next.<n>` examples name the build of a stated version, so they stay as written.
+# The portal's npm package has the release's version, which the bill of materials lists.
+[[version-references]]
+file = "portal/package.json"
+pattern = '"name": "azure-double-portal",\s*"version": "([^"]+)"'
+
+[[version-references]]
+file = "portal/package-lock.json"
+pattern = '"name": "azure-double-portal",\s*"version": "([^"]+)"'
+
 [[version-references]]
 file = "docs/building.md"
 pattern = '(\d+\.\d+\.\d+(?:-next\.\d+)?)-dev'
