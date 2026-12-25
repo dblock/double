@@ -82,7 +82,7 @@ fn check(name: &str, extra: &[&str]) -> Output {
 
 #[test]
 fn accepts_the_release_files_with_the_bill_of_materials() {
-    let output = check("with-sbom", &["azure-double.spdx.json"]);
+    let output = check("with-sbom", &["sbom.cdx.json"]);
     assert!(output.status.success(), "{output:?}");
 }
 
@@ -94,23 +94,13 @@ fn fails_a_release_without_the_bill_of_materials() {
 }
 
 #[test]
-fn publishes_the_bill_of_materials_that_the_workflow_writes() {
+fn includes_the_files_that_the_workflow_writes() {
     let config = config();
-    let sbom = config["sbom"].as_str().expect("rcr.toml names the SBOM");
-    let file = PathBuf::from(sbom);
-    let name = file
-        .file_name()
-        .expect("the SBOM is a file")
-        .to_string_lossy();
+    assert_eq!(config["sbom"]["generate"].as_str(), Some("cyclonedx"));
     let workflow = workflow();
     let steps = workflow["jobs"]["release-files"]["steps"]
         .as_vec()
         .expect("release-files has steps");
-    assert!(steps.iter().any(|step| {
-        step["run"]
-            .as_str()
-            .is_some_and(|run| run.contains("cargo xtask sbom") && run.contains(&*name))
-    }));
     let package = config["package-command"]
         .as_array()
         .and_then(|command| command.last())
@@ -118,6 +108,25 @@ fn publishes_the_bill_of_materials_that_the_workflow_writes() {
         .expect("the package command runs a script");
     assert!(package.contains("artifact sbom\n"));
     assert!(package.contains("-d target/sbom\n"));
+
+    let included = config["sbom"]["include"]
+        .as_array()
+        .expect("rcr.toml includes files");
+    assert_eq!(included.len(), 2);
+    for file in included {
+        let file = file.as_str().expect("each path is text");
+        let name = file
+            .strip_prefix("target/sbom/")
+            .expect("the package command unzips the file there");
+        assert!(
+            steps.iter().any(|step| {
+                step["run"]
+                    .as_str()
+                    .is_some_and(|run| run.contains(&format!("$RUNNER_TEMP/sbom/{name}")))
+            }),
+            "no step writes {name}"
+        );
+    }
 }
 
 #[test]
@@ -164,9 +173,9 @@ fn signs_only_releases_built_from_the_commit_that_provenance_names() {
 }
 
 #[test]
-fn lists_what_this_build_ships() {
+fn lists_the_libraries_that_this_build_links() {
     let scratch = Scratch::new("sbom", "written");
-    let file = scratch.path("out/azure-double.spdx.json");
+    let file = scratch.path("out/linked.cdx.json");
     let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .arg("sbom")
         .arg("--output")
@@ -182,23 +191,17 @@ fn lists_what_this_build_ships() {
     let document: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(file).expect("the file is written"))
             .expect("the file is JSON");
-    let purls: Vec<&str> = document["packages"]
+    assert_eq!(document["bomFormat"], "CycloneDX");
+    assert_eq!(document["specVersion"], "1.6");
+    let purls: Vec<&str> = document["components"]
         .as_array()
-        .expect("the document lists packages")
+        .expect("the document lists components")
         .iter()
-        .filter_map(|package| package["externalRefs"][0]["referenceLocator"].as_str())
+        .filter_map(|component| component["purl"].as_str())
         .collect();
-    for prefix in [
-        "pkg:cargo/serde@",
-        "pkg:npm/%40fluentui/",
-        "pkg:generic/rust-std@",
-        "pkg:generic/musl@",
-    ] {
-        assert!(
-            purls.iter().any(|purl| purl.starts_with(prefix)),
-            "{prefix}"
-        );
-    }
+    assert_eq!(purls.len(), 2);
+    assert!(purls[0].starts_with("pkg:generic/rust-std@"), "{purls:?}");
+    assert!(purls[1].starts_with("pkg:generic/musl@"), "{purls:?}");
 }
 
 #[test]

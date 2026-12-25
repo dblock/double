@@ -1,5 +1,6 @@
 //! The documentation prints versions of Azure Double, such as the `0.1.0-dev` of a source build.
-//! `rcr.toml` lists them as `version-references`, so a release keeps them at the manifest's version.
+//! `rcr.toml` lists them, and the portal's npm package, as `version-references`, so a release keeps
+//! them at the manifest's version.
 //! These tests read the real configuration and documents, so a version that falls behind, or one
 //! that no reference covers, fails before a release does.
 
@@ -139,6 +140,57 @@ fn every_version_the_documentation_prints_is_covered_by_a_reference() {
     assert!(
         uncovered.is_empty(),
         "add a [[version-references]] entry to rcr.toml for each of these, or word them without a version:\n{}",
+        uncovered.join("\n")
+    );
+}
+
+/// The npm manifests and lockfiles of the repository, without tests, installed, or built files.
+fn npm_files(directory: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(directory).expect("directory") {
+        let path = entry.expect("entry").path();
+        let name = path.file_name().expect("a name").to_string_lossy();
+        if path.is_dir() {
+            if !name.starts_with('.')
+                && !["tests", "node_modules", "target"].contains(&name.as_ref())
+            {
+                npm_files(&path, found);
+            }
+        } else if name == "package.json" || name == "package-lock.json" {
+            found.push(path);
+        }
+    }
+}
+
+/// An npm package with a version of its own follows the release, so a new one can't fall behind.
+/// A package under a `tests` directory isn't released, so its version is its own.
+#[test]
+fn every_npm_package_with_a_version_is_covered_by_a_reference() {
+    let root = root();
+    let referenced: Vec<String> = references().into_iter().map(|(file, _)| file).collect();
+    let mut paths = Vec::new();
+    npm_files(&root, &mut paths);
+    assert!(
+        paths
+            .iter()
+            .any(|path| path.ends_with("portal/package.json")),
+        "the search finds the portal's package"
+    );
+    let mut uncovered = Vec::new();
+    for path in paths {
+        let file = path
+            .strip_prefix(&root)
+            .expect("inside")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = fs::read_to_string(&path).expect("npm file");
+        let package: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        if package.get("version").is_some() && !referenced.contains(&file) {
+            uncovered.push(file);
+        }
+    }
+    assert!(
+        uncovered.is_empty(),
+        "add a [[version-references]] entry to rcr.toml for each of these, or remove its version:\n{}",
         uncovered.join("\n")
     );
 }

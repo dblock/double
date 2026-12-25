@@ -59,7 +59,7 @@ jobs:
       # The dispatched commit, or the commit that the CI run tested, which can be behind main.
       TESTED: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
       # The rust-crate-release revision that the release job's uses line and tool-ref pin.
-      RCR_REF: 7e423b319419aaafa990295db988bd18f599b401 # v0.7.0
+      RCR_REF: cba921e99a7e8c1b4f29d5250e6c4448844c7cd4 # v0.8.0-dev
     steps:
       - name: Check out the tested commit
         if: github.event_name == 'workflow_run'
@@ -347,16 +347,20 @@ jobs:
           cargo xtask package --merge "$RUNNER_TEMP/linux-x86-64" --merge "$RUNNER_TEMP/linux-arm64" \
             --out-dir "$RUNNER_TEMP/release-files"
 
-      # The release publishes this list of the third-party code that the files ship, and signs it
-      # for each file and image. rcr.toml names it.
-      - name: List what the release ships
-        run: cargo xtask sbom --output "$RUNNER_TEMP/sbom/azure-double.spdx.json"
+      # The release tool writes the bill of materials from the lockfile and the images. These
+      # files add what it doesn't find: the Rust standard library and musl, which the
+      # executables link, and the portal's npm packages. rcr.toml includes both.
+      - name: List what the release tool doesn't find
+        run: |
+          cargo xtask sbom --output "$RUNNER_TEMP/sbom/linked.cdx.json"
+          cd portal
+          npm sbom --sbom-format cyclonedx --omit dev --package-lock-only > "$RUNNER_TEMP/sbom/portal.cdx.json"
 
-      - name: Upload the software bill of materials for the release job
+      - name: Upload the lists for the release job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom
-          path: ${{ runner.temp }}/sbom/azure-double.spdx.json
+          path: ${{ runner.temp }}/sbom/*.cdx.json
           if-no-files-found: error
           overwrite: true
 
@@ -417,9 +421,9 @@ jobs:
       # The release tool signs the attestations, before it publishes anything.
       attestations: write
       id-token: write
-    uses: dblock/rust-crate-release/.github/workflows/release.yml@7e423b319419aaafa990295db988bd18f599b401 # v0.7.0
+    uses: dblock/rust-crate-release/.github/workflows/release.yml@cba921e99a7e8c1b4f29d5250e6c4448844c7cd4 # v0.8.0-dev
     with:
-      tool-ref: 7e423b319419aaafa990295db988bd18f599b401 # v0.7.0
+      tool-ref: cba921e99a7e8c1b4f29d5250e6c4448844c7cd4 # v0.8.0-dev
       # The channel in rust-toolchain.toml, and the CI job's runner and image, the one in
       # xtask/ci/azure-linux-image. The release-files job reads both files.
       toolchain: ${{ needs.release-files.outputs.toolchain }}
