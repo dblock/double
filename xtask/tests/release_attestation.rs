@@ -101,13 +101,16 @@ fn includes_the_files_that_the_workflow_writes() {
     let steps = workflow["jobs"]["release-files"]["steps"]
         .as_vec()
         .expect("release-files has steps");
-    let package = config["package-command"]
+    let downloads = config["download"]
         .as_array()
-        .and_then(|command| command.last())
-        .and_then(toml::Value::as_str)
-        .expect("the package command runs a script");
-    assert!(package.contains("artifact sbom\n"));
-    assert!(package.contains("-d target/sbom\n"));
+        .expect("rcr.toml downloads artifacts");
+    assert!(
+        downloads.iter().any(|download| {
+            download["artifact"].as_str() == Some("sbom")
+                && download["into"].as_str() == Some("target/sbom")
+        }),
+        "no download table fills target/sbom"
+    );
 
     let included = config["sbom"]["include"]
         .as_array()
@@ -117,7 +120,7 @@ fn includes_the_files_that_the_workflow_writes() {
         let file = file.as_str().expect("each path is text");
         let name = file
             .strip_prefix("target/sbom/")
-            .expect("the package command unzips the file there");
+            .expect("the download fills that directory");
         assert!(
             steps.iter().any(|step| {
                 step["run"]
