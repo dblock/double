@@ -808,7 +808,7 @@ The [Samples workflow](../.github/workflows/samples.yml) runs `infra` and then `
 
 ## cargo xtask sbom
 
-`cargo xtask sbom --output <file>` writes the software bill of materials of a release build of the checkout, as an SPDX 2.3 JSON document. It lists the crates that the static executables of a release link, the portal's npm packages that aren't development dependencies, the Rust standard library, and musl. The [release workflow](releases.md#verify-a-release) attaches it to each release and signs it for a dispatched one.
+`cargo xtask sbom --output <file>` writes a [CycloneDX](https://cyclonedx.org/) file of the Rust standard library and musl, which the static executables of a release link and no lockfile lists. `rcr.toml` includes it in the bill of materials that the release tool generates, with the portal's npm packages from `npm sbom`. The [release workflow](releases.md#verify-a-release) writes both files.
 
 ## cargo xtask version
 
