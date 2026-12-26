@@ -115,13 +115,19 @@ Maintainers use the [release workflow](docs/releases.md) to validate the source,
 6. Open an independent pull request against `Azure/double`'s `main` branch. In a [factory stack](docs/factory/README.md#delivering-services-in-a-pull-request-stack), target the preceding branch so reviewers see only your change. If you work from a fork, target `main`; maintainers retarget stacked pull requests. When the pull request below yours merges, retarget yours to `main` and rebase. Describe the motivation, summarize the changes, link related issues, and explain how you validated the change.
 7. Write a descriptive pull request title. The release workflow generates notes from merged pull requests; no separate changelog entry or follow-up push is required.
 
-A documentation-only contribution needs no build dependencies installed, so it can skip the hook setup and step 4 and leave the lint steps to CI. It still needs the contribution review, and the pull request instructions say what to do when you can't run an AI agent.
+A documentation-only contribution needs no build dependencies installed, so it can skip the hook setup and step 4 and leave the lint steps to CI. Use one contribution review focused on the changes for each revision that needs review. For new or changed claims, include the sources so that the reviewer can check them without researching unchanged material.
+
+### Format-Only Markdown
+
+A pull request can skip step 5 if its entire diff against the base changes only the presentation of ordinary Markdown. Reflowing text or turning the same entries into a list qualifies if the reader gets the same information. Changes to meaning, link destinations, link anchors, examples, or runnable blocks do not qualify. Agent instructions, skills, contributor guides, pull request templates, and other files that define rules or guide automation never qualify, even for formatting edits. When in doubt, run the contribution review.
+
+Check spelling and rendered Markdown, and compare link destinations and anchors with the base instead of requesting unchanged URLs again. Record the checks, their results, and the head and base they cover in the pull request. Other review and merge requirements still apply.
 
 ### How a pull request merges
 
 The contribution review decides whether a pull request needs a person. A pull request merges when all of these hold:
 
-- The latest contribution review names the current head and base. Either it reports `no problems found`, or every undisputed finding is fixed, and a maintainer other than the author records a decision on each disputed finding and answers each open question on the current head, then approves that head.
+- For a [format-only Markdown change](#format-only-markdown), the recorded checks pass on the current head and base. For other changes, the latest contribution review names the current head and base. Either it reports `no problems found`, or every undisputed finding is fixed, and a maintainer other than the author records a decision on each disputed finding and answers each open question on the current head, then approves that head.
 - If a maintainer asked to review, that maintainer approved the current head.
 - The CLA check and the CI checks pass, and the branch is up to date with its base.
 
