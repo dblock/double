@@ -1,0 +1,146 @@
+name: Release
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: GitHub-hosted runner label for the release job
+        required: false
+        default: ubuntu-24.04
+        type: string
+      container:
+        description: Optional container image for the release job, such as an image pinned by digest
+        required: false
+        default: ''
+        type: string
+      system-setup-command:
+        description: Optional trusted system setup command as JSON argv, run before checkout
+        required: false
+        default: ''
+        type: string
+      dry-run:
+        description: Stop after preparation and preservation, without pushing or publishing
+        required: false
+        default: false
+        type: boolean
+      attestations:
+        description: Attestations of every published file and container image before publication, separated by spaces or commas; build-provenance and sbom need the caller to grant attestations and id-token write
+        required: false
+        default: ''
+        type: string
+      toolchain:
+        description: Rust toolchain for tool and project, at least 1.99.1
+        required: false
+        default: '1.99.1'
+        type: string
+      setup-command:
+        description: Optional trusted dependency/tool setup command as JSON argv
+        required: false
+        default: ''
+        type: string
+      git-user-name:
+        description: Release commit author name
+        required: false
+        default: 'github-actions[bot]'
+        type: string
+      git-user-email:
+        description: Release commit author email
+        required: false
+        default: '41898282+github-actions[bot]@users.noreply.github.com'
+        type: string
+      validate-command:
+        description: Optional replacement validation command as JSON argv
+        required: false
+        default: ''
+        type: string
+      prepare-command:
+        description: Optional trusted preparation edit command as JSON argv
+        required: false
+        default: ''
+        type: string
+      test-command:
+        description: Optional additional source/development test command as JSON argv
+        required: false
+        default: ''
+        type: string
+      publish-command:
+        description: Optional exact-archive publisher as JSON argv
+        required: false
+        default: ''
+        type: string
+      bump-command:
+        description: Optional trusted development edit command as JSON argv
+        required: false
+        default: ''
+        type: string
+      tool-ref:
+        description: Reviewed rust-crate-release ref matching the reusable workflow ref
+        required: true
+        type: string
+      version:
+        description: Optional explicit crate version, such as 1.2.0 or the prerelease 1.2.0-rc.1, or a channel declared in rcr.toml, such as next
+        required: false
+        default: ''
+        type: string
+      config:
+        description: Optional rcr.toml path
+        required: false
+        default: ''
+        type: string
+      runner-command:
+        description: Optional trusted project runner as JSON argv
+        required: false
+        default: ''
+        type: string
+      success-command:
+        description: Optional terminal success callback as JSON argv
+        required: false
+        default: ''
+        type: string
+      failure-command:
+        description: Optional terminal failure callback as JSON argv
+        required: false
+        default: ''
+        type: string
+    outputs:
+      version:
+        description: Released crate version
+        value: ${{ jobs.release.outputs.version }}
+      verification:
+        description: JSON verification result
+        value: ${{ jobs.release.outputs.verification }}
+
+# No permissions block: the job uses exactly what the caller grants, so `attestations` can add
+# `attestations: write` without breaking callers that leave it off.
+
+# Releases of a repository queue. Channel builds from workflow_run queue separately, so a pending one never
+# replaces a pending release.
+concurrency:
+  group: rcr-${{ github.repository }}${{ github.event_name == 'workflow_run' && '-workflow-run' || '' }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Release Crate
+    # A channel build checks out the tested commit, so only a successful push run of this repository qualifies,
+    # before any step reads that checkout. rcr checks the event again, with the release branches.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/'))
+      || (github.event_name == 'workflow_run' && inputs.version != ''
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ${{ inputs.runs-on }}
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      verification: ${{ steps.release.outputs.verification }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Release
+        id: release
+        uses: ./.github/actions/rcr
+        with:
+          dry-run: ${{ inputs.dry-run }}
+          attestations: ${{ inputs.attestations }}

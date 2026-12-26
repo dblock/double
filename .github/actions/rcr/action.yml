@@ -1,0 +1,106 @@
+name: Rust Crate Release
+description: Validate, preserve, publish, and reconcile exact Rust release assets
+author: dblock
+branding:
+  icon: package
+  color: orange
+inputs:
+  toolchain:
+    description: Rust toolchain for the tool and project, at least 1.99.1
+    default: '1.99.1'
+  setup-command:
+    description: Optional trusted dependency/tool setup command as JSON argv
+    default: ''
+  validate-command:
+    description: Optional replacement validation command as JSON argv
+    default: ''
+  prepare-command:
+    description: Optional trusted preparation edit command as JSON argv
+    default: ''
+  test-command:
+    description: Optional additional source/development test command as JSON argv
+    default: ''
+  publish-command:
+    description: Optional exact-archive publisher as JSON argv, verified before Git push
+    default: ''
+  bump-command:
+    description: Optional trusted next-development edit command as JSON argv
+    default: ''
+  root:
+    description: Cargo project checkout path
+    default: .
+  config:
+    description: Optional rcr.toml path relative to the project root
+    default: ''
+  version:
+    description: Optional explicit release version, such as 1.2.0 or the prerelease 1.2.0-rc.1, or a channel declared in rcr.toml, such as next
+    default: ''
+  runner-command:
+    description: Optional trusted project runner as JSON argv
+    default: ''
+  success-command:
+    description: Optional terminal success callback as JSON argv
+    default: ''
+  failure-command:
+    description: Optional terminal failure callback as JSON argv
+    default: ''
+  dry-run:
+    description: Stop after preparation and preservation, without pushing or publishing
+    default: 'false'
+  attestations:
+    description: Attestations of every published file and container image before publication, separated by spaces or commas; build-provenance and sbom need attestations and id-token write
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Check Dry Run Input
+      shell: bash
+      env:
+        RCR_DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        if [[ "$RCR_DRY_RUN" != true && "$RCR_DRY_RUN" != false ]]; then
+          echo "dry-run must be true or false." >&2
+          exit 1
+        fi
+    - name: Check Attestations Input
+      id: attestations
+      shell: bash
+      env:
+        RCR_ATTESTATIONS: ${{ inputs.attestations }}
+      run: |
+        read -ra kinds <<< "$(tr ',\n' '  ' <<< "$RCR_ATTESTATIONS")"
+        build_provenance=false
+        sbom=false
+        for kind in "${kinds[@]}"; do
+          case "$kind" in
+            build-provenance) build_provenance=true ;;
+            sbom) sbom=true ;;
+            *)
+              echo "attestations accepts build-provenance and sbom, not $kind." >&2
+              exit 1
+              ;;
+          esac
+        done
+        echo "build-provenance=$build_provenance" >> "$GITHUB_OUTPUT"
+        echo "sbom=$sbom" >> "$GITHUB_OUTPUT"
+    - name: Prepare Release
+      id: prepare
+      shell: bash
+      run: |
+        echo "attestation-subjects=stub" >> "$GITHUB_OUTPUT"
+        echo "sbom=stub" >> "$GITHUB_OUTPUT"
+    - name: Attest Build Provenance
+      id: attest
+      if: steps.attestations.outputs.build-provenance == 'true' && inputs.dry-run != 'true' && steps.prepare.outputs.attestation-subjects != ''
+      shell: bash
+      run: echo 'SELECTED build provenance (stub, nothing is signed)'
+    - name: Attest SBOM
+      id: attest-sbom
+      if: steps.attestations.outputs.sbom == 'true' && inputs.dry-run != 'true' && steps.prepare.outputs.attestation-subjects != ''
+      shell: bash
+      run: echo 'SELECTED SBOM (stub, nothing is signed)'
+    - name: Verify Preservation and Run Release
+      id: release
+      if: inputs.dry-run != 'true'
+      shell: bash
+      run: echo 'SELECTED release (stub, nothing is published)'
