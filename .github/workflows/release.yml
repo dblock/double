@@ -1,4 +1,3 @@
-# An earlier version of this workflow.
 name: Release
 
 on:
