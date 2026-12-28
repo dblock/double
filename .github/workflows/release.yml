@@ -1,3 +1,4 @@
+# An earlier version of this workflow.
 name: Release
 
 on:
@@ -470,7 +471,7 @@ jobs:
       # Empty for a dispatch. For a channel build, the version of the build commit, which the
       # release tool requires to be the channel's next build.
       version: ${{ needs.source.outputs.version }}
-      dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+      dry-run: true
       # Dispatched releases only. A next pre-release builds a commit that the source job makes,
       # which the provenance can't name. A dry run signs nothing.
       attestations: ${{ github.event_name == 'workflow_dispatch' && 'build-provenance sbom' || '' }}
