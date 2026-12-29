@@ -135,6 +135,32 @@ fn flags_match_workspace() {
     assert!(output.status.success(), "{}", stderr(&output));
 }
 
+/// A release gives its version to the build in `AZURE_DOUBLE_VERSION` and leaves the manifest
+/// alone, so the check reads the version from there.
+#[test]
+fn flags_reject_a_release_at_a_remove_by_version() {
+    for flag in FLAGS {
+        for version in [
+            flag.remove_by.to_string(),
+            format!("{}-next.1", flag.remove_by),
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+                .arg("flags")
+                .env("AZURE_DOUBLE_VERSION", version)
+                .output()
+                .expect("xtask starts");
+
+            assert_rejected_naming(
+                &output,
+                &[&format!(
+                    "flag {}: the workspace version {} is at or past its remove-by version",
+                    flag.name, flag.remove_by
+                )],
+            );
+        }
+    }
+}
+
 #[test]
 fn flags_reject_expired_declaration_at_release_and_rc() {
     const DEADLINE: &str = concat!(

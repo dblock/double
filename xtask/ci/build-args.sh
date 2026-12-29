@@ -9,7 +9,7 @@
 #
 # The files come from the checkout that holds this script, or from the checkout that the first
 # argument names. The release workflow runs the script from its own revision against an older
-# build commit, which has both files but not the script.
+# commit, which has both files but not the script.
 #
 # Pass the output to `podman build --build-arg-file`. The release workflow appends it to
 # GITHUB_OUTPUT, which takes the same format. The script fails when either value is missing.
