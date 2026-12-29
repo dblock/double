@@ -367,7 +367,7 @@ jobs:
       validate-command: ${{ needs.release-files.outputs.validation }}
       # The version that the files were built with. The release tool tags the tested commit with it.
       version: ${{ needs.source.outputs.version }}
-      dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+      dry-run: true
       # Dispatched releases only. The provenance names the workflow run's commit, which for a next
       # pre-release is the newest one on main, not the tested one. A dry run signs nothing.
       attestations: ${{ github.event_name == 'workflow_dispatch' && 'build-provenance sbom' || '' }}
