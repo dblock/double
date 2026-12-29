@@ -39,26 +39,38 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error
 ///
 /// # Errors
 ///
-/// Returns an error when `overridden` isn't the manifest's version or a development version of
-/// it.
+/// Returns an error when `overridden` isn't a release version, the manifest's version, or a
+/// development version of it.
 pub fn resolve(root: &Path, manifest: &str, overridden: Option<&str>) -> Result<String, String> {
-    identity(manifest, overridden, commit(root, manifest).as_ref())
+    identity(manifest, overridden, commit(root).as_ref())
+}
+
+/// The version that the checkout declares: `overridden`, the value of [`VARIABLE`], when it's set
+/// and not empty, and otherwise the manifest's version `manifest`, with `-dev` unless it's stamped.
+/// A release tag on the commit doesn't change it.
+///
+/// # Errors
+///
+/// Returns an error when `overridden` isn't a release version, the manifest's version, or a
+/// development version of it.
+pub fn declared(manifest: &str, overridden: Option<&str>) -> Result<String, String> {
+    identity(manifest, overridden, None)
 }
 
 /// What Git reports about the working tree at `root`, or `None` when `root` isn't the top of a
 /// Git working tree with a commit, or Git can't read it, as in a source archive or a checkout
 /// that another account owns.
-fn commit(root: &Path, manifest: &str) -> Option<Commit> {
+fn commit(root: &Path) -> Option<Commit> {
     let top = git(root, &["rev-parse", "--show-toplevel"])?;
     if Path::new(top.trim_end()).canonicalize().ok()? != root.canonicalize().ok()? {
         return None;
     }
     let (id, dirty) = head(root)?;
-    let tag = format!("v{manifest}");
-    let tagged = git(root, &["tag", "--points-at", "HEAD", "--list", &tag])?
+    let tags = git(root, &["tag", "--points-at", "HEAD"])?
         .lines()
-        .any(|line| line == tag);
-    Some(Commit { id, dirty, tagged })
+        .map(str::to_owned)
+        .collect();
+    Some(Commit { id, dirty, tags })
 }
 
 /// The ID of the commit checked out at `root`, and whether tracked files differ from it, or `None`
@@ -245,14 +257,18 @@ mod tests {
     fn the_release_tag_keeps_its_exact_version_while_the_tree_is_clean() {
         let scratch = Scratch::new("tagged");
         let (dir, head) = scratch.repository("repository");
-        scratch.git(&dir, &["tag", "v0.0.9"]);
+        for other in ["v0.2.0-next.1", "0.2.0", "v0.2", "v00.2.0", "v0.2.0.1"] {
+            scratch.git(&dir, &["tag", other]);
+        }
         assert_eq!(
             version(&dir, "0.1.0"),
             format!("0.1.0-dev+{}", &head[..12]),
-            "another version's tag is no release of this one"
+            "only the tag of a stable release names a release"
         );
-        scratch.git(&dir, &["tag", "v0.1.0"]);
-        assert_eq!(version(&dir, "0.1.0"), "0.1.0");
+        scratch.git(&dir, &["tag", "v0.0.9"]);
+        assert_eq!(version(&dir, "0.1.0"), "0.0.9");
+        scratch.git(&dir, &["tag", "v0.0.10"]);
+        assert_eq!(version(&dir, "0.1.0"), "0.0.10", "the highest release wins");
 
         fs::write(dir.join("Cargo.toml"), "[workspace]\nmembers = []\n").expect("a change");
         assert_eq!(
@@ -298,14 +314,16 @@ mod tests {
     }
 
     #[test]
-    fn the_variable_sets_the_version_of_the_stable_release_build() {
+    fn the_variable_sets_the_version_of_a_release_build() {
         let scratch = Scratch::new("variable");
         let (dir, head) = scratch.repository("repository");
-        assert_eq!(
-            resolve(&dir, "0.1.0", Some("0.1.0")),
-            Ok("0.1.0".to_owned()),
-            "the release builds its version before the tag exists"
-        );
+        for release in ["0.1.0", "0.2.0", "0.1.0-next.1", "10.20.30-next.176"] {
+            assert_eq!(
+                resolve(&dir, "0.1.0", Some(release)),
+                Ok(release.to_owned()),
+                "the release builds its version before the tag exists"
+            );
+        }
         assert_eq!(
             resolve(&dir, "0.1.0", Some("")),
             Ok(format!("0.1.0-dev+{}", &head[..12])),
@@ -316,15 +334,24 @@ mod tests {
             Ok("0.1.0-dev+local.1".to_owned())
         );
         for (manifest, wrong) in [
-            ("0.1.0", "0.2.0"),
-            ("0.1.0", "0.1.0-next.1"),
+            ("0.1.0", "0.2.0-dev"),
+            ("0.1.0", "v0.2.0"),
+            ("0.1.0", "0.2"),
+            ("0.1.0", "0.2.0.1"),
+            ("0.1.0", "00.2.0"),
+            ("0.1.0", "+0.2.0"),
+            ("0.1.0", "0.2.0-rc.1"),
+            ("0.1.0", "0.2.0-next.01"),
+            ("0.1.0", "0.2.0-next.1-next.2"),
             ("0.1.0", "0.1.0-dev+"),
             ("0.1.0", "0.1.0-devel"),
             ("0.1.0-next.3", "0.1.0-next.3-dev"),
         ] {
             let error = resolve(&dir, manifest, Some(wrong)).expect_err(wrong);
             assert!(
-                error.starts_with(&format!("{VARIABLE} is {wrong:?}, which isn't the version")),
+                error.starts_with(&format!(
+                    "{VARIABLE} is {wrong:?}, which isn't a release version"
+                )),
                 "{error}"
             );
         }

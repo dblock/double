@@ -54,6 +54,9 @@ pub struct Metadata {
     /// metadata` reports, [`version::VARIABLE`], and Git. The executable that the package task
     /// builds reports it too.
     pub version: String,
+    /// The version that [`version::declared`] chooses from the same manifest and variable, without
+    /// Git.
+    pub declared: String,
     pub target_dir: PathBuf,
 }
 
@@ -102,6 +105,7 @@ pub fn metadata() -> Result<Metadata, Box<dyn Error>> {
     };
     Ok(Metadata {
         version: version::resolve(workspace_root(), version, overridden.as_deref())?,
+        declared: version::declared(version, overridden.as_deref())?,
         target_dir: PathBuf::from(target_dir),
     })
 }

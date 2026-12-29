@@ -3,7 +3,7 @@
 //!
 //! The script tests run it with `sh` on a checkout folder that each test writes, and on the
 //! repository itself. The release test runs the release workflow's own step that reads the pins,
-//! with Bash as GitHub runs it, against a build commit from before the script existed. It then
+//! with Bash as GitHub runs it, against a commit from before the script existed. It then
 //! resolves the `release-files` job's outputs and the release job's `toolchain` and `container`
 //! inputs from the values the step wrote. It publishes nothing: the step runs in a scratch folder
 //! and fetches from a local repository.
@@ -212,7 +212,7 @@ fn job<'a>(workflow: &'a Yaml, name: &str) -> &'a Yaml {
     job
 }
 
-/// A repository whose `old` branch holds a build commit with the pins but no script, and whose
+/// A repository whose `old` branch holds a commit with the pins but no script, and whose
 /// `main` branch, the workflow's revision, adds the script and pins other values. Returns a clone
 /// of only the older commit, as the build checkout, and the workflow's revision.
 fn older_build_checkout(scratch: &Scratch) -> (PathBuf, String) {
@@ -269,10 +269,10 @@ fn older_build_checkout(scratch: &Scratch) -> (PathBuf, String) {
 }
 
 /// A CI run for a push from before the script existed can finish after it merges, and GitHub then
-/// runs the release workflow from the default branch on that older build commit. The release
+/// runs the release workflow from the default branch on that older commit. The release
 /// job still gets that commit's own toolchain and image.
 #[test]
-fn the_release_job_reads_the_pins_of_a_build_commit_that_has_no_script() {
+fn the_release_job_reads_the_pins_of_a_commit_that_has_no_script() {
     let scratch = Scratch::new("build-args", "release");
     fs::create_dir_all(scratch.path("home")).expect("the home folder is created");
     let (workspace, workflow_sha) = older_build_checkout(&scratch);

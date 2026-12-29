@@ -113,6 +113,50 @@ pub const FLAGS: &[Flag] = &[Flag {
     .expect("the synthetic declaration is written");
 }
 
+/// Runs `xtask`, built from the workspace copy, on that copy without a path, once for each value
+/// of `AZURE_DOUBLE_VERSION`. The manifest's version is 0.5.0, before the fixture flag's deadline,
+/// and the clean commit has the tag of the release 0.6.0, at the deadline.
+fn flags_at_a_release_tag(workspace: &Path, xtask: &Path) -> Vec<(Option<&'static str>, Output)> {
+    // The product's sources read the real flags, which the fixture's declaration doesn't have.
+    fs::remove_dir_all(workspace.join("crates/azure-double/src"))
+        .expect("the copy's product sources are removed");
+    write_fixture(
+        workspace,
+        "0.5.0",
+        "fn guarded(flags: &Flags) -> bool {\n    flags.is_on(\"expiry-fixture\")\n}\n",
+    );
+    for args in [
+        &["init", "--quiet"][..],
+        &["add", "--all"],
+        &["commit", "--quiet", "--no-verify", "--message", "Fixture"],
+        &["tag", "v0.6.0"],
+    ] {
+        let output = Command::new("git")
+            .current_dir(workspace)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .expect("git starts");
+        assert!(output.status.success(), "git {args:?}: {}", stderr(&output));
+    }
+    [None, Some(""), Some("0.6.0"), Some("0.6")]
+        .into_iter()
+        .map(|overridden| {
+            let mut command = Command::new(xtask);
+            command.arg("flags").env_remove("AZURE_DOUBLE_VERSION");
+            command.envs(overridden.map(|version| ("AZURE_DOUBLE_VERSION", version)));
+            (
+                overridden,
+                command.output().expect("the fixture's xtask starts"),
+            )
+        })
+        .collect()
+}
+
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
@@ -133,6 +177,32 @@ fn flags_match_workspace() {
     let output = flags(None);
 
     assert!(output.status.success(), "{}", stderr(&output));
+}
+
+/// A release gives its version to the build in `AZURE_DOUBLE_VERSION` and leaves the manifest
+/// alone, so the check reads the version from there.
+#[test]
+fn flags_reject_a_release_at_a_remove_by_version() {
+    for flag in FLAGS {
+        for version in [
+            flag.remove_by.to_string(),
+            format!("{}-next.1", flag.remove_by),
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+                .arg("flags")
+                .env("AZURE_DOUBLE_VERSION", version)
+                .output()
+                .expect("xtask starts");
+
+            assert_rejected_naming(
+                &output,
+                &[&format!(
+                    "flag {}: the workspace version {} is at or past its remove-by version",
+                    flag.name, flag.remove_by
+                )],
+            );
+        }
+    }
 }
 
 #[test]
@@ -163,6 +233,7 @@ fn flags_reject_expired_declaration_at_release_and_rc() {
             .expect("cargo starts the fixture's xtask");
         (version, output)
     });
+    let checkout = flags_at_a_release_tag(&workspace, &scratch.join("target/debug/xtask"));
     fs::remove_dir_all(&scratch).expect("the expiry fixture is removed");
 
     for (version, output) in results {
@@ -172,6 +243,30 @@ fn flags_reject_expired_declaration_at_release_and_rc() {
             stderr.lines().any(|line| line == DEADLINE),
             "{version}: {stderr}"
         );
+    }
+
+    for (overridden, output) in checkout {
+        let stderr = stderr(&output);
+        match overridden {
+            None | Some("") => {
+                assert!(output.status.success(), "{overridden:?}: {stderr}");
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    stdout.starts_with("ok: workspace version 0.5.0,"),
+                    "{overridden:?}: {stdout}"
+                );
+            }
+            Some("0.6.0") => {
+                assert!(!output.status.success(), "0.6.0: the check passed");
+                assert!(stderr.lines().any(|line| line == DEADLINE), "{stderr}");
+            }
+            Some(invalid) => assert_rejected_naming(
+                &output,
+                &[&format!(
+                    "AZURE_DOUBLE_VERSION is {invalid:?}, which isn't a release version"
+                )],
+            ),
+        }
     }
 }
 

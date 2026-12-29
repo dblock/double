@@ -2,9 +2,10 @@
 //! flag, as `cargo xtask flags`.
 //!
 //! The declaration is `FLAGS` in the `azure-double-flags` crate, which this task is built with.
-//! The workspace version is the version of the `azure-double` package. The check tokenizes every
-//! Rust source under `crates`, except the declaration crate's, and finds each call to `is_on`. The
-//! lifetime rule it enforces is the one `docs/design/feature-flags.md` describes.
+//! The workspace version is the version of the `azure-double` package, unless a release gives
+//! another one in `AZURE_DOUBLE_VERSION`. The check tokenizes every Rust source under `crates`,
+//! except the declaration crate's, and finds each call to `is_on`. The lifetime rule it enforces is
+//! the one `docs/design/feature-flags.md` describes.
 
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -20,7 +21,7 @@ use syn::parse::Parser;
 use toml::Table;
 
 use crate::rust_files::rust_files;
-use crate::workspace_root;
+use crate::{package, workspace_root};
 
 /// The manifest that holds the workspace version, relative to the workspace root.
 const PRODUCT: &str = "crates/azure-double/Cargo.toml";
@@ -97,18 +98,24 @@ impl fmt::Display for Finding {
 }
 
 /// Checks the declaration against the workspace at `root`, or at the workspace root when `None`,
-/// and prints a summary.
+/// and prints a summary. For the workspace root, a nonempty `AZURE_DOUBLE_VERSION` replaces the
+/// manifest's version, so a release checks the version it gives the build. A release tag on the
+/// checked-out commit changes nothing.
 ///
 /// # Errors
 ///
 /// Returns an error that lists every finding, or an error when a file can't be read or the
 /// workspace version isn't `MAJOR.MINOR.PATCH`.
 pub fn run(root: Option<&Path>) -> Result<(), Box<dyn Error>> {
+    let version = if let Some(root) = root {
+        let manifest = root.join(PRODUCT);
+        let manifest = fs::read_to_string(&manifest)
+            .map_err(|error| format!("can't read {}: {error}", manifest.display()))?;
+        workspace_version(&manifest)?
+    } else {
+        release_of(&package::metadata()?.declared)?
+    };
     let root = root.unwrap_or(workspace_root());
-    let manifest = root.join(PRODUCT);
-    let manifest = fs::read_to_string(&manifest)
-        .map_err(|error| format!("can't read {}: {error}", manifest.display()))?;
-    let version = workspace_version(&manifest)?;
     let mut reads = Vec::new();
     let mut findings = Vec::new();
     read_flags(root, Path::new(SOURCES), &mut reads, &mut findings)?;
@@ -128,8 +135,7 @@ pub fn run(root: Option<&Path>) -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// Reads the workspace version from the `azure-double` manifest. A pre-release or build suffix,
-/// such as `-rc.1`, is dropped, so a pre-release counts as the release it precedes.
+/// Reads the workspace version from the `azure-double` manifest.
 fn workspace_version(manifest: &str) -> Result<ReleaseVersion, String> {
     let text = manifest
         .parse::<Table>()
@@ -138,6 +144,12 @@ fn workspace_version(manifest: &str) -> Result<ReleaseVersion, String> {
         .and_then(|package| package.get("version"))
         .and_then(|version| version.as_str().map(str::to_owned))
         .ok_or_else(|| format!("{PRODUCT} has no package version"))?;
+    release_of(&text)
+}
+
+/// The release that `text`, a version, belongs to. A pre-release or build suffix, such as `-rc.1`,
+/// is dropped, so a pre-release counts as the release it precedes.
+fn release_of(text: &str) -> Result<ReleaseVersion, String> {
     let release = text.split(['-', '+']).next().unwrap_or_default();
     let parts: Option<Vec<u64>> = release.split('.').map(|part| part.parse().ok()).collect();
     match parts.as_deref() {
