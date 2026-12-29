@@ -103,7 +103,7 @@ To run a published build in a container, follow [Installation](../README.md#inst
 
 ### Install on Linux
 
-1. Build the installer. `cargo xtask package` builds Azure Double and writes the installer to `target/package`. The first run installs the Rust version in `rust-toolchain.toml`, with two `warn:` lines saying that rustup auto-installed it, downloads the libraries, and takes several minutes. The task ends with the checksum of each file it wrote and the folder's path. Each file name carries the [build version](releases.md#build-versions), which names the checked-out commit, such as `0.1.1-dev+3f2c9a1b4d5e`, because no release names it. The name changes with every commit, and gains `.dirty` when a tracked file differs from the commit. `.dirty` marks the checkout as modified, not which edits it holds, so a package of another edit to an already modified checkout gets the same names and replaces the earlier one; to keep both, give each its own `--out-dir`. The task refuses a folder that holds files it doesn't write, so the step first removes the files of an earlier build:
+1. Build the installer. `cargo xtask package` builds Azure Double and writes the installer to `target/package`. The first run installs the Rust version in `rust-toolchain.toml`, with two `warn:` lines saying that rustup auto-installed it, downloads the libraries, and takes several minutes. The task ends with the checksum of each file it wrote and the folder's path. Each file name carries the [build version](releases.md#build-versions), which names the checked-out commit, such as `<version>-dev+3f2c9a1b4d5e`, because no release names it. `<version>` is the version in `crates/azure-double/Cargo.toml`. If that version already has a pre-release or build metadata, such as `1.2.0-next.3` or `1.2.0+local`, the build uses it exactly. Otherwise, the name changes with every commit, and gains `.dirty` when a tracked file differs from the commit. `.dirty` marks the checkout as modified, not which edits it holds, so a package of another edit to an already modified checkout gets the same names and replaces the earlier one; to keep both, give each its own `--out-dir`. The task refuses a folder that holds files it doesn't write, so the step first removes the files of an earlier build:
 
    ```bash runnable build copy=target/package
    rm -rf target/package && cargo xtask package
@@ -112,8 +112,8 @@ To run a published build in a container, follow [Installation](../README.md#inst
    ```console output
    ...
        Finished `release` profile [optimized] target(s) in [..]
-   [..]  azure-double-0.1.1-dev+[..]-x86_64-unknown-linux-gnu-install.sh
-   [..]  azure-double-0.1.1-dev+[..]-x86_64-unknown-linux-gnu.tar.gz
+   [..]  azure-double-[..]-dev+[..]-x86_64-unknown-linux-gnu-install.sh
+   [..]  azure-double-[..]-dev+[..]-x86_64-unknown-linux-gnu.tar.gz
    [..]/target/package
    ```
 
@@ -124,7 +124,7 @@ To run a published build in a container, follow [Installation](../README.md#inst
    ```
 
    ```console output
-   Installed azure-double 0.1.1-dev+[..] in /home/dev/.local/bin/azure-double.
+   Installed azure-double [..]-dev+[..] in /home/dev/.local/bin/azure-double.
    ```
 
    If it says instead that `~/.local/bin` isn't on `PATH`, add that folder to `PATH` and run the installer again, as [Install the CLI](cli.md#install-the-cli) describes.
@@ -140,19 +140,19 @@ To run a published build in a container, follow [Installation](../README.md#inst
    ```console output
    ...
      Installing C:\Users\dev\.cargo\bin\azure-double.exe
-      Installed package `azure-double v0.1.1 (C:\Users\dev\double\crates\azure-double)` (executable `azure-double.exe`)
+      Installed package `azure-double v[..] (C:\Users\dev\double\crates\azure-double)` (executable `azure-double.exe`)
    ```
 
 ### Check the install
 
-1. Print the version. The Linux build prints the version in its file names, such as `azure-double 0.1.1-dev+3f2c9a1b4d5e`. `cargo install` on Windows reads no Git, so its build prints `azure-double 0.1.1-dev`:
+1. Print the version. The Linux build prints the version in its file names, such as `azure-double <version>-dev+3f2c9a1b4d5e`. `cargo install` on Windows reads no Git, so its build prints `azure-double <version>-dev`:
 
    ```bash runnable
    azure-double --version
    ```
 
    ```console output
-   azure-double 0.1.1-dev[..]
+   azure-double [..]-dev[..]
    ```
 
 ## Start Azure Double
@@ -195,7 +195,7 @@ To run a published build in a container, follow [Installation](../README.md#inst
    ```
 
    ```console output
-   {"addressing":"localhost","capabilities":["directory check"],[..],"portal":{"address":"http://127.0.0.1:7400/","status":"running"},"providers":[..],"status":"ready","version":"0.1.1-dev+[..]"}
+   {"addressing":"localhost","capabilities":["directory check"],[..],"portal":{"address":"http://127.0.0.1:7400/","status":"running"},"providers":[..],"status":"ready","version":"[..]-dev+[..]"}
    ```
 
 3. Trust Azure Double's certificate in this terminal. The portal speaks plain HTTP, but Resource Manager, the sign-in authority, and Microsoft Graph speak HTTPS with a certificate from a root that Azure Double created on this computer when it started. `azure-double certificate env` prints the variables that make curl and other clients trust that root, and `eval` sets them in this terminal only. It changes no trust store, and prints nothing:

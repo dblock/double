@@ -6,12 +6,16 @@
 //!
 //! The rule, in order:
 //!
-//! 1. `AZURE_DOUBLE_VERSION`, when set and not empty, is the version. It must be the manifest's
-//!    version, or a development version of it, so it can't give a build another version's number.
-//! 2. A manifest version with a pre-release, such as `0.1.0-next.3`, is a stamped build, and keeps
-//!    that exact version.
+//! 1. `AZURE_DOUBLE_VERSION`, when set and not empty, is the version. It must be a release version,
+//!    such as `0.2.0` or `0.2.0-next.3`, the manifest's version, or, when the manifest's version is
+//!    plain, a development version of it. A release sets it, because no file holds the version of a
+//!    release.
+//! 2. A manifest version with a pre-release or build metadata, such as `0.1.0-next.3` or
+//!    `0.1.0+local`, is a stamped build, and keeps that exact version.
 //! 3. Without a Git commit, the version is the manifest's with `-dev`, such as `0.1.0-dev`.
-//! 4. A clean working tree whose commit has the tag `v<manifest version>` is that release.
+//! 4. A clean working tree whose commit has the tag of a stable release, such as `v0.2.0`, is that
+//!    release, or the highest of them, whatever the manifest's version is. The tag of a `-next.<n>`
+//!    build doesn't count, because every tested commit of `main` can have one.
 //! 5. Any other commit is `<manifest version>-dev+<first 12 hex digits of the commit>`, with
 //!    `.dirty` after them when tracked files differ from the commit.
 
@@ -29,8 +33,8 @@ pub struct Commit {
     pub id: String,
     /// Whether a tracked file differs from the commit.
     pub dirty: bool,
-    /// Whether the tag `v<manifest version>` points at the commit.
-    pub tagged: bool,
+    /// The tags that point at the commit.
+    pub tags: Vec<String>,
 }
 
 /// The version of a build of the manifest version `manifest`, with `overridden`, the value of
@@ -38,8 +42,8 @@ pub struct Commit {
 ///
 /// # Errors
 ///
-/// Returns an error when `overridden` isn't the manifest's version or a development version of
-/// it, or when `commit` doesn't name a commit.
+/// Returns an error when `overridden` isn't a release version, the manifest's version, or, when the
+/// manifest's version is plain, a development version of it, or when `commit` doesn't name a commit.
 pub fn identity(
     manifest: &str,
     overridden: Option<&str>,
@@ -49,10 +53,15 @@ pub fn identity(
         return if accepted(manifest, version) {
             Ok(version.to_owned())
         } else {
+            let development = if is_stamped(manifest) {
+                String::new()
+            } else {
+                format!(", or a development version of it, such as {manifest}-dev")
+            };
             Err(format!(
-                "{VARIABLE} is {version:?}, which isn't the version {manifest} that \
-                 crates/azure-double/Cargo.toml sets or a development version of it, such as \
-                 {manifest}-dev. Unset it, or set it to {manifest}."
+                "{VARIABLE} is {version:?}, which isn't a release version, such as 1.2.0 or \
+                 1.2.0-next.3, or the version {manifest} that crates/azure-double/Cargo.toml \
+                 sets{development}. Unset it, or set it to one of them."
             ))
         };
     }
@@ -69,8 +78,14 @@ pub fn identity(
     else {
         return Err(format!("{:?} is not the name of a Git commit", commit.id));
     };
-    if commit.tagged && !commit.dirty {
-        return Ok(manifest.to_owned());
+    let released = commit
+        .tags
+        .iter()
+        .filter_map(|tag| tag.strip_prefix('v'))
+        .filter_map(|version| Some((stable(version)?, version)))
+        .max();
+    if let Some((_, version)) = released.filter(|_| !commit.dirty) {
+        return Ok(version.to_owned());
     }
     let dirty = if commit.dirty { ".dirty" } else { "" };
     Ok(format!(
@@ -79,17 +94,37 @@ pub fn identity(
     ))
 }
 
-/// Whether the manifest version has a pre-release or build metadata, as the release workflow's
-/// version change gives it, so the version is exact.
+/// Whether the manifest version has a pre-release or build metadata, so the version is exact.
 fn is_stamped(manifest: &str) -> bool {
     manifest.contains(['-', '+'])
 }
 
-/// Whether `version` may be the version of a build whose manifest version is `manifest`: the
-/// manifest's version itself, or, while the manifest isn't stamped, `<manifest>-dev`, optionally
-/// with build metadata of dot-separated letters, digits, and hyphens.
+/// The numbers of a stable version, such as `1.2.0`, or `None` for any other text.
+fn stable(version: &str) -> Option<[u64; 3]> {
+    let mut parts = version.split('.').map(number);
+    let numbers = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(numbers)
+}
+
+/// The number that `digits` writes without a sign or a leading zero.
+fn number(digits: &str) -> Option<u64> {
+    let number = digits.parse::<u64>().ok()?;
+    (number.to_string() == digits).then_some(number)
+}
+
+/// Whether `version` is a stable version or a `-next.<n>` build of one.
+fn is_release(version: &str) -> bool {
+    match version.split_once("-next.") {
+        Some((version, build)) => stable(version).is_some() && number(build).is_some(),
+        None => stable(version).is_some(),
+    }
+}
+
+/// Whether `version` may be the version of a build whose manifest version is `manifest`: a release
+/// version, the manifest's version itself, or, while the manifest isn't stamped,
+/// `<manifest>-dev`, optionally with build metadata of dot-separated letters, digits, and hyphens.
 fn accepted(manifest: &str, version: &str) -> bool {
-    if version == manifest {
+    if version == manifest || is_release(version) {
         return true;
     }
     if is_stamped(manifest) {

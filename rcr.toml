@@ -1,48 +1,42 @@
 destinations = ["github", "container"]
 changelog-format = "github-release-notes"
 manifest = "crates/azure-double/Cargo.toml"
+# A release pushes only its tag, on the commit that the release files were built
+# from. The release workflow gives the version, and no file is written with it.
+branch-updates = "none"
+tag-updates = "none"
 validation = [["cargo", "xtask", "ci"]]
-# The release workflow's build jobs build the release files from the dispatched commit, or for a
-# channel build from the build commit with the build's version. Each job runs
+# The release workflow's build jobs build the release files from the tested commit. Each job runs
 # cargo xtask artifact-check on its architecture's files. The release-files job merges the
 # checked files, and uploads them as the release-files artifact of the run.
 # This command downloads them with the release job's token, which needs actions: read, into an
 # empty directory. It builds nothing, so the release attaches the files that passed the checks.
-# It also stops unless the release commit, HEAD, has the tree of the commit that the files were
-# built from: the dispatched commit, or for a channel build the commit in the build-source
-# artifact. So the tag holds the source of the files.
+# It stops unless HEAD, which the release tags, is the commit that the files were built from.
 package-command = [
   "bash",
   "-euo",
   "pipefail",
   "-c",
   '''
-  download=$(mktemp -d)
-  artifact() {
-    curl --proto '=https' --tlsv1.2 --fail --silent --show-error \
-      --header "Authorization: Bearer $GITHUB_TOKEN" --header "Accept: application/vnd.github+json" \
-      --output "$download/$1.json" \
-      "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$1"
-    url=$(jq --raw-output --arg name "$1" 'if .total_count == 1 then .artifacts[0].archive_download_url
-      else error("The run has \(.total_count) artifacts named \($name), not 1.") end' \
-      "$download/$1.json")
-    curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
-      --header "Authorization: Bearer $GITHUB_TOKEN" --output "$download/$1.zip" "$url"
-  }
+  built=$GITHUB_SHA
   if [[ $GITHUB_EVENT_NAME == workflow_run ]]; then
-    artifact build-source
-    unzip -q "$download/build-source.zip" -d "$download/build-source"
-    git fetch --quiet --no-tags "$download/build-source/source.bundle" HEAD
-    built=FETCH_HEAD
-  else
-    built=$GITHUB_SHA
+    built=$(jq --exit-status --raw-output .workflow_run.head_sha "$GITHUB_EVENT_PATH")
   fi
-  if [[ $(git rev-parse "$built^{tree}") != $(git rev-parse "HEAD^{tree}") ]]; then
-    printf 'The release commit %s has another tree than %s, which the files were built from.\n' \
-      "$(git rev-parse HEAD)" "$(git rev-parse "$built")"
+  head=$(git rev-parse HEAD)
+  if [[ $head != "$built" ]]; then
+    echo "The commit to release is $head, but the files were built from $built."
     exit 1
   fi
-  artifact release-files
+  download=$(mktemp -d)
+  curl --proto '=https' --tlsv1.2 --fail --silent --show-error \
+    --header "Authorization: Bearer $GITHUB_TOKEN" --header "Accept: application/vnd.github+json" \
+    --output "$download/release-files.json" \
+    "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=release-files"
+  url=$(jq --raw-output 'if .total_count == 1 then .artifacts[0].archive_download_url
+    else error("The run has \(.total_count) artifacts named release-files, not 1.") end' \
+    "$download/release-files.json")
+  curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+    --header "Authorization: Bearer $GITHUB_TOKEN" --output "$download/release-files.zip" "$url"
   rm -rf target/release-assets
   mkdir -p target/release-assets
   unzip -q "$download/release-files.zip" -d target/release-assets
@@ -86,55 +80,6 @@ artifact-check-command = [
 # release's files.
 assets = ["target/release-assets/*"]
 
-# The versions that the documentation prints for Azure Double follow the manifest: a release
-# sets them to the release version, and the commit that starts the next version sets them to that.
-# The capture takes a `-next.<n>` too, so a pre-release build that has set them can set them again.
-# A test lists every reference, checks each against the manifest, and finds the versions that no
-# reference covers. The `-next.<n>` examples name the build of a stated version, so they stay as written.
-[[version-references]]
-file = "docs/building.md"
-pattern = '(\d+\.\d+\.\d+(?:-next\.\d+)?)-dev'
-
-[[version-references]]
-file = "docs/building.md"
-pattern = 'azure-double v(\d+\.\d+\.\d+(?:-next\.\d+)?) \('
-
-[[version-references]]
-file = "docs/cli-output.md"
-pattern = '(\d+\.\d+\.\d+(?:-next\.\d+)?)-dev'
-
-[[version-references]]
-file = "docs/cli-output.md"
-pattern = 'a release prints its version, such as `(\d+\.\d+\.\d+(?:-next\.\d+)?)`'
-
-[[version-references]]
-file = "docs/container-image.md"
-pattern = '"version": "(\d+\.\d+\.\d+(?:-next\.\d+)?)"'
-
-[[version-references]]
-file = "docs/install-cli.md"
-pattern = '(\d+\.\d+\.\d+(?:-next\.\d+)?)-dev'
-
-[[version-references]]
-file = "docs/releases.md"
-pattern = '(\d+\.\d+\.\d+(?:-next\.\d+)?)-dev'
-
-[[version-references]]
-file = "docs/xtask.md"
-pattern = '(\d+\.\d+\.\d+(?:-next\.\d+)?)-dev'
-
-[[version-references]]
-file = "docs/xtask.md"
-pattern = 'azure-double-(\d+\.\d+\.\d+(?:-next\.\d+)?)-(?:aarch64|x86_64)'
-
-[[version-references]]
-file = "docs/xtask.md"
-pattern = 'workspace version (\d+\.\d+\.\d+(?:-next\.\d+)?),'
-
-[[version-references]]
-file = "docs/xtask.md"
-pattern = 'azure-double (\d+\.\d+\.\d+(?:-next\.\d+)?)(?:`|$)'
-
 # A stable release also publishes its two container images as one multi-architecture image,
 # ghcr.io/azure/double:<version>, with the tags <major>.<minor> and latest. The images are the
 # files that the build jobs built and artifact-check ran. The release job logs in with its
@@ -145,7 +90,7 @@ repository = "azure/double"
 images = ["*-linux-amd64.tar.gz", "*-linux-arm64.tar.gz"]
 
 # Every push to main whose CI run passes publishes a GitHub prerelease, such as 0.1.0-next.3, of
-# the manifest's version. The release workflow selects it by its build version.
+# the next version. The release workflow selects it by its build version.
 [channels.next]
 # CI passes on main up to about 24 times a day, and builds run one at a time, so 20 builds
 # cover about a day at the busiest pace.

@@ -14,23 +14,23 @@ The Linux installer comes as three files, which [cargo xtask package](xtask.md#c
 
 The target in the file names says which CPU and which C library the executable uses:
 
-- A [GitHub Release](https://github.com/Azure/double/releases) holds the files for `x86_64-unknown-linux-musl`, for x86-64 machines, and for `aarch64-unknown-linux-musl`, for arm64 machines. `uname -m` prints `x86_64` or `aarch64`, the first word of the target for your machine. Their executables link the musl C library statically, so they need no C library on the machine, and the distribution's C library version doesn't matter. Before a release ships, [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check) installs and starts each one in clean containers of Azure Linux 4, Ubuntu 22.04, Debian 12, and Alpine 3.25, on a machine of its architecture.
+- The [latest GitHub Release](https://github.com/Azure/double/releases/latest) holds the files for `x86_64-unknown-linux-musl`, for x86-64 machines, and for `aarch64-unknown-linux-musl`, for arm64 machines. `uname -m` prints `x86_64` or `aarch64`, the first word of the target for your machine. Their executables link the musl C library statically, so they need no C library on the machine, and the distribution's C library version doesn't matter. Before a release ships, [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check) installs and starts each one in clean containers of Azure Linux 4, Ubuntu 22.04, Debian 12, and Alpine 3.25, on a machine of its architecture.
 - A local build from a source checkout writes the files for `x86_64-unknown-linux-gnu`. Its executable links the GNU C library of the machine that built it, so it runs there and on machines with the same or a newer GNU C library.
 
 Both install the same files under a prefix: the executable `bin/azure-double`, and `share/doc/azure-double/LICENSE` and `share/doc/azure-double/THIRD-PARTY-NOTICES.txt`.
 
 To make the three files from a source checkout on x86-64, follow the build step in [Install on Linux](building.md#install-on-linux). On arm64 Linux, build them with `cargo xtask package --target aarch64-unknown-linux-musl` after you install musl's C compiler, as [cargo xtask package](xtask.md#cargo-xtask-package) describes, and run the commands below from `target/package` with that target in the file names. Run the checks and installer below from `target/package`, or from the directory that holds all three files if you already have them. The installer needs no network, compiler, or container engine. It needs only `sh` and the core utilities `id`, `mkdir`, `tail`, `head`, `wc`, `chmod`, `mv`, and `rm`, so it also works where `tar` and `gzip` aren't installed, as in the [Azure Linux](https://learn.microsoft.com/en-us/azure/azure-linux/) 4 core image. Then run `azure-double` in the same shell.
 
-A GitHub Release of Azure Double also holds a container image for each Linux architecture, which [Run a release image](container-image.md#run-a-release-image) describes. Its `SHA256SUMS` lists the images and the files of both Linux targets. When you downloaded only the Linux files for your machine from a release, check them with `grep -- "-$(uname -m)-unknown-linux-musl" SHA256SUMS | sha256sum -c` in place of the first command below, and confirm that both Linux files print `OK` before you run the installer. It checks only the lines of those files, so it doesn't fail on the files you didn't download, and it also works with BusyBox's `sha256sum` in Alpine. The commands below show the files of a local x86-64 build of a commit that no release names, whose [build version](releases.md#build-versions) is `0.1.1-dev+3f2c9a1b4d5e`. Replace the version and the target in the file names with those of the files you built or downloaded:
+A GitHub Release of Azure Double also holds a container image for each Linux architecture, which [Run a release image](container-image.md#run-a-release-image) describes. Its `SHA256SUMS` lists the images and the files of both Linux targets. When you downloaded only the Linux files for your machine from a release, check them with `grep -- "-$(uname -m)-unknown-linux-musl" SHA256SUMS | sha256sum -c` in place of the first command below, and confirm that both Linux files print `OK` before you run the installer. It checks only the lines of those files, so it doesn't fail on the files you didn't download, and it also works with BusyBox's `sha256sum` in Alpine. The commands below show the files of a local x86-64 build of a commit that no release names, whose [build version](releases.md#build-versions) is `<version>-dev+3f2c9a1b4d5e`, where `<version>` is the version in `crates/azure-double/Cargo.toml`. Replace the version and the target in the file names with those of the files you built or downloaded:
 
 ```console
 $ sha256sum --check SHA256SUMS
-azure-double-0.1.1-dev+3f2c9a1b4d5e-x86_64-unknown-linux-gnu-install.sh: OK
-azure-double-0.1.1-dev+3f2c9a1b4d5e-x86_64-unknown-linux-gnu.tar.gz: OK
-$ sh azure-double-0.1.1-dev+3f2c9a1b4d5e-x86_64-unknown-linux-gnu-install.sh
-Installed azure-double 0.1.1-dev+3f2c9a1b4d5e in /home/dev/.local/bin/azure-double.
+azure-double-<version>-dev+3f2c9a1b4d5e-x86_64-unknown-linux-gnu-install.sh: OK
+azure-double-<version>-dev+3f2c9a1b4d5e-x86_64-unknown-linux-gnu.tar.gz: OK
+$ sh azure-double-<version>-dev+3f2c9a1b4d5e-x86_64-unknown-linux-gnu-install.sh
+Installed azure-double <version>-dev+3f2c9a1b4d5e in /home/dev/.local/bin/azure-double.
 $ azure-double --version
-azure-double 0.1.1-dev+3f2c9a1b4d5e
+azure-double <version>-dev+3f2c9a1b4d5e
 ```
 
 Where the installer puts the files depends on the account that runs it:
@@ -41,7 +41,7 @@ Where the installer puts the files depends on the account that runs it:
 The installer installs only into a directory that's already on `PATH`, so the command works by name right away. When `~/.local/bin` isn't on `PATH`, it installs nothing, names the directory, and exits with status `1`:
 
 ```console
-$ sh azure-double-0.1.1-dev+3f2c9a1b4d5e-x86_64-unknown-linux-gnu-install.sh
+$ sh azure-double-<version>-dev+3f2c9a1b4d5e-x86_64-unknown-linux-gnu-install.sh
 azure-double: /home/dev/.local/bin is not on PATH, so nothing was installed.
 Add /home/dev/.local/bin to PATH and run this installer again, or run it as root to install into /usr/local/bin.
 $ echo "exit $?"
@@ -53,7 +53,7 @@ Run the installer from a file, as `sh <file>`. It reads the files it installs fr
 On a machine with `tar`, the archive unpacks into a prefix in one command. It holds one directory, named like the archive without `.tar.gz`, and `--strip-components=1` drops that directory's name:
 
 ```shell
-tar -xzf azure-double-0.1.1-dev+3f2c9a1b4d5e-x86_64-unknown-linux-gnu.tar.gz -C /usr/local --strip-components=1
+tar -xzf azure-double-*-x86_64-unknown-linux-gnu.tar.gz -C /usr/local --strip-components=1
 ```
 
 [cargo xtask artifact-check](xtask.md#cargo-xtask-artifact-check) checks the files and runs the installer in a clean Azure Linux 4 container, as root and as another account, and checks where it installs and what it prints. For a release, it also installs and starts `azure-double` in the other distributions above. It runs the Linux build that matches the machine running Podman, and checks the files of the other build without running them, so a release runs it on an x86-64 machine and on an arm64 machine.

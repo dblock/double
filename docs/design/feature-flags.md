@@ -28,12 +28,12 @@ Each flag is one entry in a [state engine](state-store.md#state-engine) store. A
 
 ## The lifetime rule
 
-The *workspace version* is the `version` of the `azure-double` package in [crates/azure-double/Cargo.toml](../../crates/azure-double/Cargo.toml), the version that `azure-double --version` prints without its suffix. A pre-release or build suffix is dropped, so `1.0.0-rc.1` and the development version `1.0.0-dev+3f2c9a1b4d5e` count as `1.0.0` and the check fails while a release candidate is prepared, before the release ships. Versions compare as numbers, by major version, then minor version, then patch version, so `0.10.0` is later than `0.9.3`.
+The *workspace version* is the `version` of the `azure-double` package in [crates/azure-double/Cargo.toml](../../crates/azure-double/Cargo.toml), unless `AZURE_DOUBLE_VERSION` gives another one. A [release](../releases.md#release-files) sets that variable to its own version and runs the flag check before it builds. A release tag on the checked-out commit doesn't change the workspace version. A pre-release or build suffix is dropped, so `1.0.0-rc.1` and the development version `1.0.0-dev+3f2c9a1b4d5e` count as `1.0.0` and the check fails while a release candidate is prepared, before the release ships. Versions compare as numbers, by major version, then minor version, then patch version, so `0.10.0` is later than `0.9.3`.
 
 The flag check fails when any of these holds:
 
 - The workspace version is equal to or later than the flag's `remove_by`. The release numbered `remove_by` never contains the flag.
-- The flag is on by default, and its `remove_by` is later than the bound: `on_by_default` with its minor version raised by two and its patch set to `0`. A flag on by default at `0.4.0` or `0.4.3` has the bound `0.6.0`. Patch versions don't count as releases here: each release leaves the next patch version as the development version, and a patch release fixes defects without changing which functionality is on. A major release also ends the window: a flag on by default at `0.9.0` has the bound `0.11.0`, so the flag check fails at `1.0.0`.
+- The flag is on by default, and its `remove_by` is later than the bound: `on_by_default` with its minor version raised by two and its patch set to `0`. A flag on by default at `0.4.0` or `0.4.3` has the bound `0.6.0`. Patch versions don't count as releases here: a patch release fixes defects without changing which functionality is on. A major release also ends the window: a flag on by default at `0.9.0` has the bound `0.11.0`, so the flag check fails at `1.0.0`.
 - `added` or `on_by_default` is later than the workspace version, or `on_by_default` is earlier than `added`.
 - The name is declared twice or isn't lowercase letters, digits, and hyphens starting with a letter, or the description is empty or contains only whitespace.
 

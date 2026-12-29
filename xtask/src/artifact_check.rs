@@ -56,9 +56,8 @@ const UNROUTED: &str = "azure-double-artifact-check/unrouted";
 type Check = Result<(), String>;
 
 /// Checks the release in `--dir`, or in `target/package` by default. The files and the installed
-/// CLI must have the version after `--version`, or the version of the `azure-double` package by
-/// default. A release passes the version it built, since its manifest may already name the next
-/// development version when the check runs again.
+/// CLI must have the version after `--version`, or the build version of the checkout by default. A
+/// release sets `AZURE_DOUBLE_VERSION`, so its default is the version it built.
 ///
 /// # Errors
 ///

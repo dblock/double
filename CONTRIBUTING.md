@@ -104,7 +104,7 @@ The pre-commit hook in [.githooks/pre-commit](.githooks/pre-commit) runs rustfmt
 
 ## Releases
 
-Maintainers use the [release workflow](docs/releases.md) to validate the source, update the version, generate release notes from merged pull requests, build the Linux release files and container images, and create a Git tag and a GitHub Release with the files attached.
+Maintainers use the [release workflow](docs/releases.md) to validate the source, generate release notes from merged pull requests, build the Linux release files and container images, and create a Git tag and a GitHub Release with the files attached.
 
 ## Submitting a pull request
 
