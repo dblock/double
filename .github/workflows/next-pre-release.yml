@@ -7,7 +7,7 @@ on:
   workflow_run:
     workflows: [CI]
     types: [completed]
-    branches: [main]
+    branches: [rehearsal-next]
 
 permissions: {}
 
@@ -17,7 +17,7 @@ jobs:
     # A build starts only from a successful CI run of a push to the default branch of this
     # repository, never of a fork.
     if: >-
-      github.repository == 'Azure/double'
+      github.repository == 'dblock/double'
       && github.event.workflow_run.conclusion == 'success'
       && github.event.workflow_run.event == 'push'
       && github.event.workflow_run.head_repository.full_name == github.repository
