@@ -3,6 +3,10 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
+      version:
+        description: Stable version to release, such as 1.2.0
+        type: string
+        required: true
       dry-run:
         description: Stop before pushing, tagging, and creating the release
         type: boolean
@@ -16,10 +20,10 @@ permissions: {}
 jobs:
   source:
     name: Select the source
-    # The other jobs need this job, so they skip when it skips. A dispatch releases the manifest's
-    # version from the default branch. A fork may run a dispatched dry run on its default branch,
-    # to rehearse a change to this workflow before it merges. A channel build comes only from
-    # next-pre-release.yml.
+    # The other jobs need this job, so they skip when it skips. A dispatch releases the
+    # version it gives from the default branch. A fork may run a dispatched dry run on its default
+    # branch, to rehearse a change to this workflow before it merges. A channel build comes only
+    # from next-pre-release.yml.
     if: >-
       github.event_name == 'workflow_run'
       || (github.event_name == 'workflow_dispatch'
@@ -30,19 +34,20 @@ jobs:
       contents: read
     outputs:
       tested: ${{ steps.source.outputs.tested }}
-      commit: ${{ steps.source.outputs.commit }}
       version: ${{ steps.source.outputs.version }}
     env:
       # The dispatched commit, or the commit that the CI run tested, which can be behind main.
       TESTED: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
       # The rust-crate-release revision that the release job's uses line and tool-ref pin.
-      RCR_REF: 05b5cbfc8f6b5a938ec55d5aec911bd7f8f058de # v0.8.0
+      RCR_REF: 17f40027e1b7b4ece01bd8839884a88462490c4f # unreleased, after v0.8.0
     steps:
       - name: Check out the tested commit
         if: github.event_name == 'workflow_run'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TESTED }}
+          # rcr reads the channel's version from the release tags in the branch's history.
+          fetch-depth: 0
           persist-credentials: false
 
       # Runs in the checkout, so it builds with the toolchain that rust-toolchain.toml pins.
@@ -52,40 +57,24 @@ jobs:
           cargo install --locked --git https://github.com/dblock/rust-crate-release --rev "$RCR_REF" \
             --root "$RUNNER_TEMP/rcr" rust-crate-release
 
-      # rcr reads the channel's tags from the repository, and writes the next build's version,
-      # such as 0.1.0-next.3, into the manifests and Cargo.lock. The build commit holds only that
-      # change on top of the tested commit. The release job prepares the same change, and fails
-      # unless the version is still the next build. The bundle carries the commit to the build
-      # jobs, so they build the same source, with the same SHA.
-      - name: Commit the next pre-release version
-        if: github.event_name == 'workflow_run'
-        run: |
-          "$RUNNER_TEMP/rcr/bin/rcr" set-version next
-          version=$(cargo metadata --format-version 1 --no-deps --locked | jq --raw-output '.packages[] | select(.name == "azure-double") | .version')
-          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit --quiet --all --message "Set the version to $version for the next pre-release"
-          mkdir "$RUNNER_TEMP/build-source"
-          git bundle create "$RUNNER_TEMP/build-source/source.bundle" "$TESTED..HEAD"
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-
-      - name: Upload the build commit for the build jobs
-        if: github.event_name == 'workflow_run'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: build-source
-          path: ${{ runner.temp }}/build-source/source.bundle
-          if-no-files-found: error
-          overwrite: true
-
-      # A dispatch builds the dispatched commit with the manifest's version, and passes no
-      # version to the release job.
-      - name: Write the source and version
+      # A channel build takes the channel's next version, such as 0.1.0-next.3. Nothing writes the
+      # version to the source: the jobs build the tested commit, and the release tags it.
+      - name: Select the version
         id: source
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          VERSION: ${{ inputs.version }}
+        shell: bash
         run: |
+          if [[ $EVENT_NAME == workflow_run ]]; then
+            VERSION=$("$RUNNER_TEMP/rcr/bin/rcr" channel next | jq --exit-status --raw-output .version)
+          elif [[ ! $VERSION =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::The version input must be a stable version, such as 1.2.0."
+            exit 1
+          fi
           {
             echo "tested=$TESTED"
-            echo "commit=$(if [[ -n ${VERSION-} ]]; then git rev-parse HEAD; else echo "$TESTED"; fi)"
-            echo "version=${VERSION-}"
+            echo "version=$VERSION"
           } >> "$GITHUB_OUTPUT"
 
   linux-arm64-files:
@@ -96,36 +85,15 @@ jobs:
       contents: read
     env:
       IMAGE_FILE: xtask/ci/azure-linux-image
-      COMMIT: ${{ needs.source.outputs.commit }}
+      # The files and the executable carry this version. Every xtask task and the package build
+      # read it.
+      AZURE_DOUBLE_VERSION: ${{ needs.source.outputs.version }}
     steps:
       - name: Check out the tested commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.source.outputs.tested }}
           persist-credentials: false
-
-      - name: Download the build commit
-        if: needs.source.outputs.version != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: build-source
-          path: ${{ runner.temp }}/build-source
-
-      - name: Check out the build commit
-        if: needs.source.outputs.version != ''
-        run: |
-          git fetch --quiet --no-tags "$RUNNER_TEMP/build-source/source.bundle" HEAD
-          git checkout --quiet --detach "$COMMIT"
-          test "$(git rev-parse HEAD)" = "$COMMIT"
-
-      # The build is a release, so its files and executable carry the manifest's version, not
-      # the development version of the commit, which has no release tag yet. Every later xtask
-      # task and the package build read this variable.
-      - name: Set the build's version
-        run: |
-          version=$(cargo metadata --format-version 1 --no-deps --locked | jq --raw-output '.packages[] | select(.name == "azure-double") | .version')
-          test -n "$version"
-          echo "AZURE_DOUBLE_VERSION=$version" >> "$GITHUB_ENV"
 
       # The pinned image is a multi-architecture index, so this arm64 runner runs its arm64
       # image. The task builds the static executable natively, with no cross compiler.
@@ -168,7 +136,9 @@ jobs:
       contents: read
     env:
       IMAGE_FILE: xtask/ci/azure-linux-image
-      COMMIT: ${{ needs.source.outputs.commit }}
+      # The files and the executable carry this version. Every xtask task and the package build
+      # read it.
+      AZURE_DOUBLE_VERSION: ${{ needs.source.outputs.version }}
     steps:
       - name: Check out the tested commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -176,34 +146,12 @@ jobs:
           ref: ${{ needs.source.outputs.tested }}
           persist-credentials: false
 
-      - name: Download the build commit
-        if: needs.source.outputs.version != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: build-source
-          path: ${{ runner.temp }}/build-source
-
-      - name: Check out the build commit
-        if: needs.source.outputs.version != ''
-        run: |
-          git fetch --quiet --no-tags "$RUNNER_TEMP/build-source/source.bundle" HEAD
-          git checkout --quiet --detach "$COMMIT"
-          test "$(git rev-parse HEAD)" = "$COMMIT"
-
-      # The build is a release, so its files and executable carry the manifest's version, not
-      # the development version of the commit, which has no release tag yet. Every later xtask
-      # task and the package build read this variable.
-      - name: Set the build's version
-        run: |
-          version=$(cargo metadata --format-version 1 --no-deps --locked | jq --raw-output '.packages[] | select(.name == "azure-double") | .version')
-          test -n "$version"
-          echo "AZURE_DOUBLE_VERSION=$version" >> "$GITHUB_ENV"
+      # CI checked the flags against the manifest's version, and the release can have a later one.
+      - name: Check the feature flags against the release version
+        run: cargo xtask flags
 
       # Builds in the pinned Azure Linux 4 image, which CI and the release job use. The Linux
-      # executable links musl statically, so it runs on other Linux distributions too. Both build
-      # jobs build the same commit: the dispatched commit, whose version the release tool
-      # releases because the workflow passes it no version, or the build commit of a channel
-      # build, whose version the workflow passes.
+      # executable links musl statically, so it runs on other Linux distributions too.
       - name: Build the x86_64-unknown-linux-musl installer and archive
         run: |
           podman run --rm --volume "$GITHUB_WORKSPACE:/double" --volume "$RUNNER_TEMP:/runner-temp" \
@@ -227,12 +175,11 @@ jobs:
       # artifact-check runs the installed CLI, so this step also runs the one in the Linux archive.
       - name: Check that the archived Linux x86-64 azure-double prints the release version
         run: |
-          version=$(cargo metadata --format-version 1 --no-deps | jq --raw-output '.packages[] | select(.name == "azure-double") | .version')
           mkdir "$RUNNER_TEMP/extracted"
-          tar -xzf "$RUNNER_TEMP/linux-x86-64/azure-double-$version-x86_64-unknown-linux-musl.tar.gz" -C "$RUNNER_TEMP/extracted" --strip-components=1
+          tar -xzf "$RUNNER_TEMP/linux-x86-64/azure-double-$AZURE_DOUBLE_VERSION-x86_64-unknown-linux-musl.tar.gz" -C "$RUNNER_TEMP/extracted" --strip-components=1
           printed=$(podman run --rm --network none --volume "$RUNNER_TEMP/extracted:/extracted:ro" "$(cat "$IMAGE_FILE")" /extracted/bin/azure-double --version)
           echo "$printed"
-          test "$printed" = "azure-double $version"
+          test "$printed" = "azure-double $AZURE_DOUBLE_VERSION"
           (cd "$RUNNER_TEMP/linux-x86-64" && sha256sum --check --strict SHA256SUMS)
 
       # The release-files job merges these files with the arm64 files, and checks them against
@@ -258,7 +205,7 @@ jobs:
       toolchain: ${{ steps.build-args.outputs.RUST_TOOLCHAIN }}
       validation: ${{ steps.validation.outputs.command }}
     env:
-      COMMIT: ${{ needs.source.outputs.commit }}
+      AZURE_DOUBLE_VERSION: ${{ needs.source.outputs.version }}
     steps:
       - name: Check out the tested commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -266,33 +213,9 @@ jobs:
           ref: ${{ needs.source.outputs.tested }}
           persist-credentials: false
 
-      - name: Download the build commit
-        if: needs.source.outputs.version != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: build-source
-          path: ${{ runner.temp }}/build-source
-
-      # The merge reads the version of the commit that both build jobs built.
-      - name: Check out the build commit
-        if: needs.source.outputs.version != ''
-        run: |
-          git fetch --quiet --no-tags "$RUNNER_TEMP/build-source/source.bundle" HEAD
-          git checkout --quiet --detach "$COMMIT"
-          test "$(git rev-parse HEAD)" = "$COMMIT"
-
-      # The build is a release, so its files and executable carry the manifest's version, not
-      # the development version of the commit, which has no release tag yet. Every later xtask
-      # task and the package build read this variable.
-      - name: Set the build's version
-        run: |
-          version=$(cargo metadata --format-version 1 --no-deps --locked | jq --raw-output '.packages[] | select(.name == "azure-double") | .version')
-          test -n "$version"
-          echo "AZURE_DOUBLE_VERSION=$version" >> "$GITHUB_ENV"
-
       # The release job's inputs can't read a file, so this step reads its image from
-      # xtask/ci/azure-linux-image and its toolchain from rust-toolchain.toml, in the build commit.
-      # The reader comes from this workflow's revision, because a build commit from before the
+      # xtask/ci/azure-linux-image and its toolchain from rust-toolchain.toml, in the tested commit.
+      # The reader comes from this workflow's revision, because a tested commit from before the
       # reader existed still has both files but not the reader.
       - name: Read the release job's image and toolchain
         id: build-args
@@ -378,9 +301,9 @@ jobs:
       contents: write
       # The first push creates the ghcr.io/azure/double package, and later pushes write to it.
       packages: write
-    uses: dblock/rust-crate-release/.github/workflows/release.yml@05b5cbfc8f6b5a938ec55d5aec911bd7f8f058de # v0.8.0
+    uses: dblock/rust-crate-release/.github/workflows/release.yml@17f40027e1b7b4ece01bd8839884a88462490c4f # unreleased, after v0.8.0
     with:
-      tool-ref: 05b5cbfc8f6b5a938ec55d5aec911bd7f8f058de # v0.8.0
+      tool-ref: 17f40027e1b7b4ece01bd8839884a88462490c4f # unreleased, after v0.8.0
       # The channel in rust-toolchain.toml, and the CI job's runner and image, the one in
       # xtask/ci/azure-linux-image. The release-files job reads both files.
       toolchain: ${{ needs.release-files.outputs.toolchain }}
@@ -392,9 +315,8 @@ jobs:
       system-setup-command: '["tdnf", "install", "-y", "ca-certificates", "gcc", "git", "glibc-devel", "gzip", "jq", "tar", "unzip"]'
       setup-command: '["bash", "xtask/ci/prepare.sh", "system", "tools"]'
       # Reuse CI only for a verified source commit. An empty command keeps rcr.toml's full suite.
-      # The package command also requires the release commit to have the built commit's tree.
+      # The package command also requires HEAD to be the commit that the files were built from.
       validate-command: ${{ needs.release-files.outputs.validation }}
-      # Empty for a dispatch. For a channel build, the version of the build commit, which the
-      # release tool requires to be the channel's next build.
+      # The version that the files were built with. The release tool tags the tested commit with it.
       version: ${{ needs.source.outputs.version }}
       dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}

@@ -34,11 +34,11 @@ The image needs no network when it runs: the services are in the executable, and
 
 ## Pull a release image
 
-A stable release also publishes its image to the GitHub Container Registry as one image for both architectures, so the engine pulls the one that matches the machine. A [next pre-release](releases.md#next-pre-releases) publishes none. Pull the release's version, its `<major>.<minor>`, or `latest`, and run it with the registry's name in place of `localhost/azure-double`:
+A stable release also publishes its image to the GitHub Container Registry as one image for both architectures, so the engine pulls the one that matches the machine. A [next pre-release](releases.md#next-pre-releases) publishes none. Pull `latest`, or the version or `<major>.<minor>` of a [release](https://github.com/Azure/double/releases/latest), and run it with the registry's name in place of `localhost/azure-double`:
 
 ```shell
-podman pull ghcr.io/azure/double:1.2.3
-podman run -d --name double --read-only -p 127.0.0.1:7400-7404:7400-7404 ghcr.io/azure/double:1.2.3
+podman pull ghcr.io/azure/double:latest
+podman run -d --name double --read-only -p 127.0.0.1:7400-7404:7400-7404 ghcr.io/azure/double:latest
 ```
 
 [Container registry](releases.md#container-registry) describes how a release publishes it. To check the file you run, use the release's files below instead.
@@ -56,7 +56,7 @@ gh release download "v$version" --repo Azure/double --pattern "*-$version-linux-
 grep -- "-$version-linux-$arch.tar.gz" SHA256SUMS | sha256sum -c
 ```
 
-Replace `1.2.3` with the release's version. On macOS, use `shasum -a 256 -c` in place of `sha256sum -c`. Either command must print the file name and `OK`. In PowerShell, set `$version = '1.2.3'` and `$arch = podman info --format '{{.Host.Arch}}'`, run the same `gh release download` line, then compare `(Get-FileHash "azure-double-$version-linux-$arch.tar.gz").Hash` with the file's line in `SHA256SUMS`, ignoring letter case. Then load the image and run it with a read-only root file system, with the portal and the four service ports published on the loopback address of the host:
+Replace `1.2.3` with the version of the [latest release](https://github.com/Azure/double/releases/latest). On macOS, use `shasum -a 256 -c` in place of `sha256sum -c`. Either command must print the file name and `OK`. In PowerShell, set `$version = '1.2.3'` and `$arch = podman info --format '{{.Host.Arch}}'`, run the same `gh release download` line, then compare `(Get-FileHash "azure-double-$version-linux-$arch.tar.gz").Hash` with the file's line in `SHA256SUMS`, ignoring letter case. Then load the image and run it with a read-only root file system, with the portal and the four service ports published on the loopback address of the host:
 
 ```shell
 podman load -i "azure-double-$version-linux-$arch.tar.gz"
@@ -135,7 +135,7 @@ The response body includes the provider roster:
     ]
   },
   "status": "ready",
-  "version": "0.1.1"
+  "version": "<version>"
 }
 ```
 
