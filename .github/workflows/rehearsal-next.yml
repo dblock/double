@@ -1,0 +1,16 @@
+name: Rehearsal Next Pre-Release
+
+# Stands in for next-pre-release.yml, whose workflow_run trigger works only on the default branch.
+on:
+  push:
+    branches: [dblock/versioned-release-rehearsal-next]
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/release.yml

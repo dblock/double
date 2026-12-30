@@ -1,0 +1,31 @@
+name: Rehearsal Publish
+
+# Stands in for the pinned release tool, which needs write permissions even for a dry run.
+# It reads the release files and publishes nothing.
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      dry-run:
+        type: boolean
+        default: false
+
+jobs:
+  release:
+    name: Pretend to release
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - name: Download the release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+      - name: Check the release files and publish nothing
+        env:
+          DRY_RUN: ${{ inputs.dry-run }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          sha256sum --check --strict SHA256SUMS
+          echo "The downstream job ran for $VERSION with dry-run $DRY_RUN. It published nothing."

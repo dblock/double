@@ -1,0 +1,25 @@
+name: Rehearsal Dispatch
+
+# Dispatches two versioned releases as github-actions[bot], one to approve and one to reject.
+on:
+  push:
+    branches: [dblock/versioned-release-rehearsal-dispatch]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: Dispatch as the bot
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch two versioned releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for run in approve reject; do
+            echo "Dispatching the run to $run."
+            gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref dblock/versioned-release-rehearsal \
+              -f version=0.1.1 -f dry-run=false
+          done
