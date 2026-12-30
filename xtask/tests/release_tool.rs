@@ -14,7 +14,7 @@ use std::path::Path;
 
 use scratch::Scratch;
 use serde_json::{Value, json};
-use workflow_step::{StepRun, command, run_step, source, workflow};
+use workflow_step::{Response, StepRun, command, run_step, source, workflow};
 use yaml_rust2::Yaml;
 
 const RELEASE: &str = ".github/workflows/release.yml";
@@ -94,7 +94,7 @@ fn comparison(name: &str, tested: Option<&str>) -> (String, String, String) {
         &workflow(NEXT)["jobs"]["check"],
         "compare",
         &[("${{ github.event.workflow_run.head_sha }}", &tested)],
-        None,
+        &[],
     );
     assert!(run.passed, "{}", run.log);
     (tested, run.output, run.log)
@@ -171,7 +171,11 @@ fn newer_push(name: &str, response: &str, curl_status: u8) -> StepRun {
             ("${{ github.event.repository.default_branch }}", "main"),
             ("${{ github.token }}", "fictional-token"),
         ],
-        Some((curl_status, response)),
+        &[Response {
+            status: curl_status,
+            body: response.to_owned(),
+            seconds: 0,
+        }],
     )
 }
 
@@ -209,6 +213,7 @@ fn a_push_that_passes_ci_after_a_newer_one_gets_no_build() {
     let response = json!({"workflow_runs": [passed(11), passed(12), passed(10)]}).to_string();
     let run = newer_push("newer", &response, 0);
     assert!(run.passed, "{}", run.log);
+    assert_eq!(run.requests, 1, "{}", run.log);
     assert_eq!(run.output, "builds=false\n", "{}", run.log);
     assert_eq!(
         run.log,

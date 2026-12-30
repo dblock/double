@@ -1,6 +1,6 @@
 //! Runs the script of one step of a GitHub Actions workflow file with `bash --noprofile --norc -eo
 //! pipefail`, as GitHub runs a step that sets `shell: bash`. GitHub runs a step that sets no shell
-//! without `pipefail`. Only curl is replaced, when a test gives a response.
+//! without `pipefail`. Only curl, date, and sleep are replaced, when a test gives responses.
 //!
 //! Every process starts with a cleared environment that holds only `PATH`, `HOME`, and the test's
 //! own variables.
@@ -12,9 +12,42 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 use crate::scratch::Scratch;
 
-/// Records its arguments, one on each line, and gives the test's response.
-const CURL: &str =
-    r#"curl() { printf '%s\n' "$@" > "$REQUEST"; cat "$RESPONSE"; return "$CURL_STATUS"; }"#;
+/// Curl records its arguments, one on each line, and gives the test's next response. The last response
+/// repeats. A response that takes longer than `--max-time` times out, as with the real curl. The clock
+/// is a file, which only curl and sleep move, so no test waits.
+const STUBS: &str = r#"
+curl() {
+  printf '%s\n' "$@" > "$STUBS/request"
+  echo request >> "$STUBS/requests"
+  local number
+  number=$(grep --count request "$STUBS/requests")
+  ((number <= RESPONSES)) || number=$RESPONSES
+  local seconds limit argument previous=
+  seconds=$(cat "$STUBS/seconds-$number")
+  for argument in "$@"; do
+    [[ $previous != --max-time ]] || limit=$argument
+    previous=$argument
+  done
+  if ((seconds > limit)); then
+    sleep "$limit"
+    return 28
+  fi
+  sleep "$seconds"
+  cat "$STUBS/response-$number"
+  return "$(cat "$STUBS/status-$number")"
+}
+date() { cat "$STUBS/clock"; }
+sleep() { echo "$(($(cat "$STUBS/clock") + $1))" > "$STUBS/clock"; }
+"#;
+
+/// What the replaced curl does for one request.
+#[derive(Clone)]
+pub(crate) struct Response {
+    pub(crate) status: u8,
+    pub(crate) body: String,
+    /// How far the request moves the clock.
+    pub(crate) seconds: u32,
+}
 
 /// What a step did.
 pub(crate) struct StepRun {
@@ -23,8 +56,10 @@ pub(crate) struct StepRun {
     pub(crate) log: String,
     /// The step's `GITHUB_OUTPUT` file, empty when the step wrote none.
     pub(crate) output: String,
-    /// The arguments of the step's API request, empty when the step made none.
+    /// The arguments of the step's last API request, empty when the step made none.
     pub(crate) request: String,
+    /// How many API requests the step made.
+    pub(crate) requests: usize,
 }
 
 /// The text of a file in this repository.
@@ -55,14 +90,14 @@ pub(crate) fn command(program: &str, scratch: &Scratch, dir: &Path) -> Command {
 }
 
 /// Runs the step of `job` with this `id`, in `dir`. `inputs` gives the value of each expression in
-/// the step's `env`. `response` is curl's exit status and output.
+/// the step's `env`. `responses` holds one response for each request.
 pub(crate) fn run_step(
     scratch: &Scratch,
     dir: &Path,
     job: &Yaml,
     id: &str,
     inputs: &[(&str, &str)],
-    response: Option<(u8, &str)>,
+    responses: &[Response],
 ) -> StepRun {
     let step = job["steps"]
         .as_vec()
@@ -83,12 +118,21 @@ pub(crate) fn run_step(
         .as_str()
         .expect("the step runs a script")
         .to_owned();
-    if let Some((status, body)) = response {
-        fs::write(scratch.path("response"), body).expect("the response is written");
-        script = format!("{CURL}\n{script}");
-        bash.env("RESPONSE", scratch.path("response"))
-            .env("REQUEST", scratch.path("request"))
-            .env("CURL_STATUS", status.to_string());
+    if !responses.is_empty() {
+        fs::write(scratch.path("clock"), "1000000").expect("the clock is written");
+        for (index, response) in responses.iter().enumerate() {
+            for (name, value) in [
+                ("response", response.body.clone()),
+                ("status", response.status.to_string()),
+                ("seconds", response.seconds.to_string()),
+            ] {
+                fs::write(scratch.path(&format!("{name}-{}", index + 1)), value)
+                    .expect("the response is written");
+            }
+        }
+        script = format!("{STUBS}{script}");
+        bash.env("STUBS", &scratch.0)
+            .env("RESPONSES", responses.len().to_string());
     }
     let result = bash
         .env("GITHUB_API_URL", "https://api.example.invalid")
@@ -106,5 +150,9 @@ pub(crate) fn run_step(
         ),
         output: fs::read_to_string(scratch.path("output")).unwrap_or_default(),
         request: fs::read_to_string(scratch.path("request")).unwrap_or_default(),
+        requests: fs::read_to_string(scratch.path("requests"))
+            .unwrap_or_default()
+            .lines()
+            .count(),
     }
 }

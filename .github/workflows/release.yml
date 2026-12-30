@@ -203,7 +203,6 @@ jobs:
     outputs:
       container: ${{ steps.build-args.outputs.AZURE_LINUX_IMAGE }}
       toolchain: ${{ steps.build-args.outputs.RUST_TOOLCHAIN }}
-      validation: ${{ steps.validation.outputs.command }}
     env:
       AZURE_DOUBLE_VERSION: ${{ needs.source.outputs.version }}
     steps:
@@ -303,41 +302,68 @@ jobs:
           overwrite: true
           compression-level: 0
 
-      # Look after the builds so CI has time to finish while they run.
-      - name: Select release validation
-        id: validation
+      # A dispatched release needs a successful CI run of its exact commit, and waits for one that has
+      # not finished. A dry run only looks. This step comes after the builds, so CI runs during them.
+      # A channel build needs no lookup, because the CI run that passed starts it.
+      - name: Require successful CI
+        id: ci
+        if: github.event_name == 'workflow_dispatch'
         env:
-          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry-run }}
           TESTED: ${{ needs.source.outputs.tested }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          ci_passed=false
-          if [[ $EVENT_NAME == workflow_run ]]; then
-            ci_passed=true
-          elif response=$(curl --fail --silent --show-error --get --connect-timeout 10 --max-time 30 \
-            --header "Authorization: Bearer $GH_TOKEN" --header "Accept: application/vnd.github+json" \
-            --data-urlencode "head_sha=$TESTED" --data-urlencode "branch=$DEFAULT_BRANCH" \
-            --data-urlencode "event=push" --data-urlencode "status=success" --data-urlencode "per_page=1" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs") \
-            && run=$(jq --exit-status --raw-output --arg sha "$TESTED" --arg branch "$DEFAULT_BRANCH" \
-              --arg repository "$GITHUB_REPOSITORY" '
-                first(.workflow_runs[] | select(
-                  .head_sha == $sha and .head_branch == $branch
-                  and .head_repository.full_name == $repository
-                  and .event == "push" and .path == ".github/workflows/ci.yml"
-                  and .status == "completed" and .conclusion == "success"
-                )) | .id // empty' <<< "$response"); then
-            echo "Reusing successful CI run $run for $TESTED."
-            ci_passed=true
-          fi
-          if [[ $ci_passed == true ]]; then
-            echo 'command=["cargo", "metadata", "--locked", "--format-version", "1"]' >> "$GITHUB_OUTPUT"
-          else
-            echo "No verified successful CI run for $TESTED; the release will run cargo xtask ci."
-            echo 'command=' >> "$GITHUB_OUTPUT"
-          fi
+          deadline=$(($(date +%s) + 1800))
+          while remaining=$((deadline - $(date +%s))); ((remaining > 0)); do
+            state=unknown
+            if response=$(curl --fail --silent --show-error --get --connect-timeout 10 \
+              --max-time "$((remaining < 30 ? remaining : 30))" \
+              --header "Authorization: Bearer $GH_TOKEN" --header "Accept: application/vnd.github+json" \
+              --data-urlencode "head_sha=$TESTED" --data-urlencode "branch=$DEFAULT_BRANCH" \
+              --data-urlencode "event=push" --data-urlencode "per_page=100" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs") \
+              && found=$(jq --exit-status --raw-output --arg sha "$TESTED" --arg branch "$DEFAULT_BRANCH" \
+                --arg repository "$GITHUB_REPOSITORY" '
+                  [.workflow_runs[] | select(
+                    .head_sha == $sha and .head_branch == $branch
+                    and .head_repository.full_name == $repository
+                    and .event == "push" and .path == ".github/workflows/ci.yml"
+                  )]
+                  | (map(select(.status == "completed" and .conclusion == "success")) | first) as $passed
+                  | (map(select(.status != "completed")) | first) as $unfinished
+                  | if $passed then "passed \($passed.id)"
+                    elif $unfinished then "unfinished \($unfinished.id)"
+                    elif length > 0 then "failed \(first.id)"
+                    else "missing" end' <<< "$response"); then
+              read -r state run <<< "$found"
+            fi
+            remaining=$((deadline - $(date +%s)))
+            if [[ $state == passed ]] && ((remaining > 0)); then
+              echo "CI run $run passed for $TESTED."
+              exit 0
+            fi
+            case $state in
+              passed) problem="The success of CI run $run for $TESTED arrived after the 30-minute limit." ;;
+              unfinished) problem="CI run $run has not finished for $TESTED." ;;
+              failed) problem="CI run $run did not pass for $TESTED." ;;
+              missing) problem="No CI run of a push to $DEFAULT_BRANCH exists for $TESTED." ;;
+              *) problem="The CI runs of $TESTED could not be read." ;;
+            esac
+            if [[ $DRY_RUN == true ]]; then
+              echo "::warning::$problem A real release needs a successful CI run of this commit."
+              exit 0
+            fi
+            # Stop when the 30-second wait would leave no time for another lookup.
+            if [[ $state == failed || $state == missing ]] || ((remaining <= 30)); then
+              break
+            fi
+            echo "$problem Looking again in 30 seconds."
+            sleep 30
+          done
+          echo "::error::$problem A release needs a successful CI run of this commit. When it has one, rerun this run's failed jobs."
+          exit 1
 
   release:
     needs: [source, release-files]
@@ -362,9 +388,11 @@ jobs:
       # the rest from xtask/ci/prepare.sh.
       system-setup-command: '["tdnf", "install", "-y", "ca-certificates", "gcc", "git", "glibc-devel", "gzip", "jq", "tar"]'
       setup-command: '["bash", "xtask/ci/prepare.sh", "system", "tools"]'
-      # Reuse CI only for a verified source commit. An empty command keeps rcr.toml's full suite.
-      # The package command also requires HEAD to be the commit that the files were built from.
-      validate-command: ${{ needs.release-files.outputs.validation }}
+      # Replaces rcr.toml's validation with a check of the lockfile. CI ran the full suite on the
+      # commit of a next pre-release or a real release, which the release-files job requires. A dry run
+      # can continue without it, with a warning. The package command also requires HEAD to be the
+      # commit that the files were built from.
+      validate-command: '["cargo", "metadata", "--locked", "--format-version", "1"]'
       # The version that the files were built with. The release tool tags the tested commit with it.
       version: ${{ needs.source.outputs.version }}
       dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}

@@ -12,7 +12,7 @@ Start a stable release by dispatching the workflow from the repository's default
 
 The pinned reusable workflow runs its job in a GitHub environment called `release`. Azure Double doesn't require that environment to be protected. GitHub [creates a missing environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) with no protection when a workflow first names it, so the first dispatch, dry run or real, creates `release` and no one approves the job. The release goes to GitHub only and the job inherits no secrets, so the environment guards no registry credential, and the workflow already runs only on the default branch. Maintainers who want a second person to approve each release add required reviewers to the environment in the repository settings, which takes admin access. The approval then holds the release job, not the dispatch. `gh api repos/Azure/double/environments/release --jq .protection_rules` prints the rules in effect. Allow the pinned `dblock/rust-crate-release` reusable workflow under the repository's Actions policy.
 
-The release job needs permission to read the run's Actions artifacts, write repository contents, write packages, and sign [attestations](#verify-a-release). The release tool reads the checked release files and its retained files with the job's token. It pushes the container image to the registry with the same token, which is why the job can write packages. It signs with `attestations: write` and `id-token: write`, and neither permission publishes to a package registry here. The merge job also reads Actions runs to select validation. The workflow's other jobs, which build and check the files, only read the repository. The pinned reusable workflow declares no permissions, so its job gets exactly the ones the workflow grants. No other job can sign. The release job also runs this repository's code, such as the package command, with those permissions. The workflow creates the `vX.Y.Z` tag and pushes nothing to a branch, so a ruleset that requires a pull request, a review or a status check for `main` doesn't block it. A workflow token does not bypass tag rules, so a ruleset that restricts creating `v*` tags does. The [history ruleset](../.github/rulesets/protect-main-history.json) stays active, and no push can rewrite or delete `main`. The file shows what maintainers import, not what is in effect, so read the live rules before a release: `gh api repos/Azure/double/rules/branches/main` lists the rules that apply to `main`, and `gh api repos/Azure/double/rulesets` lists the rulesets, including any for tags.
+The release job needs permission to read the run's Actions artifacts, write repository contents, write packages, and sign [attestations](#verify-a-release). The release tool reads the checked release files and its retained files with the job's token. It pushes the container image to the registry with the same token, which is why the job can write packages. It signs with `attestations: write` and `id-token: write`, and neither permission publishes to a package registry here. The merge job also reads Actions runs to check that CI passed. The workflow's other jobs, which build and check the files, only read the repository. The pinned reusable workflow declares no permissions, so its job gets exactly the ones the workflow grants. No other job can sign. The release job also runs this repository's code, such as the package command, with those permissions. The workflow creates the `vX.Y.Z` tag and pushes nothing to a branch, so a ruleset that requires a pull request, a review or a status check for `main` doesn't block it. A workflow token does not bypass tag rules, so a ruleset that restricts creating `v*` tags does. The [history ruleset](../.github/rulesets/protect-main-history.json) stays active, and no push can rewrite or delete `main`. The file shows what maintainers import, not what is in effect, so read the live rules before a release: `gh api repos/Azure/double/rules/branches/main` lists the rules that apply to `main`, and `gh api repos/Azure/double/rulesets` lists the rulesets, including any for tags.
 
 No crates.io account, registry token, or trusted publisher is needed. The workflow does not accept a personal access token or inherit repository secrets. The release job logs in to the GitHub Container Registry with the run's own `GITHUB_TOKEN`.
 
@@ -43,7 +43,7 @@ No crates.io account, registry token, or trusted publisher is needed. The workfl
    (cd dry-run && sha256sum --check --strict SHA256SUMS)
    ```
 
-5. When the dry run passes, including its check of the release files, and its notes list the merged pull requests you reviewed in step 1, confirm that the release identity can create the tag under the live rules. Keep protections intact; do not dispatch the real release until this check passes. The real release generates its notes again from the default branch, so merge nothing between the dry run and the real release, or run another dry run. Then dispatch it:
+5. When the dry run passes, including its check of the release files, and its notes list the merged pull requests you reviewed in step 1, confirm that the release identity can create the tag under the live rules. Keep protections intact; do not dispatch the real release until this check passes. The real release generates its notes again from the default branch, so merge nothing between the dry run and the real release, or run another dry run. The commit also needs a [successful CI run](#validation-and-publication), which the release waits for. Then dispatch it:
 
    ```shell
    gh workflow run release.yml --repo Azure/double --ref main -f version=X.Y.Z -f dry-run=false
@@ -83,11 +83,21 @@ An exit status of zero from the final comparison confirms that the attachment pr
 
 The release job and the [CI workflow](../.github/workflows/ci.yml) both use `ubuntu-24.04` runners and the same pinned Azure Linux 4 container image. Before checkout, the release job installs what checkout, the Cargo cache, the release tool, and the artifact check need: CA certificates, Git, `tar`, `gzip`, `jq`, the C compiler and linker, and the C library development files. After checkout, it runs [xtask/ci/prepare.sh](../xtask/ci/prepare.sh), the same preparation script as CI. The script installs the remaining system packages and the pinned rustup, Rust toolchain, and cargo-deny. [Its retries](dev-container.md) cover network failures. It then fetches the advisory database and the locked Cargo and Portal dependencies.
 
-After both architecture builds finish, the merge job checks the [GitHub REST API for workflow runs](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow) for a successful CI push run on the dispatched commit's exact SHA, in the same repository and on its default branch. A matching run lets the release use `cargo metadata --locked --format-version 1` instead of repeating `cargo xtask ci`. A pull request run or a run of another commit, branch, repository, or workflow doesn't qualify. When no matching success exists, including when CI is running, failed, cancelled, or skipped, or when the API lookup fails, the release runs the full suite. The lookup takes at most 30 seconds and doesn't wait for CI to finish. The `Select release validation` step logs the reused run ID or the full-suite fallback.
+A release needs a successful CI run of the exact commit it releases. After both architecture builds finish, the merge job's `Require successful CI` step asks the [GitHub REST API for workflow runs](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow) for CI runs of a push of that commit to the default branch of the same repository. A pull request run or a run of another commit, branch, repository, or workflow doesn't count. The release never runs `cargo xtask ci` itself.
 
-A [next pre-release](#next-pre-releases) uses the successful CI run that triggered it, without an API lookup. Both reuse paths run the locked metadata check against the released commit. The build jobs still build and check both architectures' files, and the package command still requires the released commit to be the one that the files were built from. A failed check stops publication. Unlike CI, the release checks run as the container's root user with the network available.
+| CI run of the commit | Real release | Dry run |
+| --- | --- | --- |
+| Passed | Continues | Continues |
+| Queued or running | Looks again every 30 seconds, for up to 30 minutes, then fails | Continues with a warning |
+| Failed, canceled, or skipped | Fails | Continues with a warning |
+| Missing | Fails | Continues with a warning |
+| Can't be read, because the API request fails | Looks again every 30 seconds, for up to 30 minutes, then fails | Continues with a warning |
 
-Run `cargo test --locked -p xtask --test release_validation` to check the workflow's selection step without a release or network access. The tests run its Bash and `jq` code with controlled API responses. The standard [preparation script](../xtask/ci/prepare.sh) installs `jq` for these tests.
+The time that the API requests take counts toward the 30 minutes, and a success that arrives later doesn't count. A dry run doesn't wait for CI, so read its warnings: a dry run that passes with one doesn't show that the commit passes CI. When a real release fails at this step, nothing is published. Rerun the commit's CI run if the failure came from outside the code. After it passes, rerun the release run's failed jobs, which keeps the files that the build jobs built. If this commit has no CI run to rerun, dispatch a new release after a later default-branch commit passes CI.
+
+A [next pre-release](#next-pre-releases) starts from the CI run that passed, so it skips the step. In every case, the release tool then runs `cargo metadata --locked --format-version 1` against the released commit in place of the full suite. The build jobs still build and check both architectures' files, and the package command still requires the released commit to be the one that the files were built from. A failed check stops publication. Unlike CI, the release checks run as the container's root user with the network available.
+
+Run `cargo test --locked -p xtask --test release_validation` to check the step without a release or network access. The tests run its Bash and `jq` code with controlled API responses and a clock that doesn't wait. The standard [preparation script](../xtask/ci/prepare.sh) installs `jq` for these tests.
 
 Before it pushes, the tool uploads the prepared release files as a workflow artifact. A dry run stops after that upload. Retain the artifact for the original run and attempt when investigating a failure. Recovery checks the source commit, version, tag, and GitHub Release themselves; a previous run's status does not authorize skipping a step.
 
@@ -118,9 +128,13 @@ sequenceDiagram
     Files->>GitHub: Download both builds' files
     Files->>Files: Check them against their SHA256SUMS, write one SHA256SUMS
     Files->>GitHub: Upload release-files and sbom
-    Files->>GitHub: Look for successful CI on the dispatched commit
-    GitHub-->>Files: Return matching success, no match, or an API error
-    Files->>Actions: Select locked metadata check or full CI suite
+    loop Once for a dry run, or until CI finishes or 30 minutes pass
+        Files->>GitHub: Look for successful CI on the dispatched commit
+        GitHub-->>Files: Return the commit's CI runs
+    end
+    break Real release without successful CI
+        Files-->>Actions: Stop before publication
+    end
     Actions->>Tool: Release the version
     Tool->>GitHub: Generate PR-based notes for captured source
     GitHub-->>Tool: Return notes without creating a release
@@ -207,7 +221,7 @@ After a release of `0.1.0`, builds count from `v0.1.1-next.1`, with no change to
 A build runs the same jobs as a [release](#release-files), with three differences:
 
 1. `Select the source` checks out the commit that CI tested, which can be behind `main`. It installs the release tool at the pinned revision and runs `rcr channel next`, which reads the release tags and prints the build's version. It changes no file.
-2. The `release` job passes the build's version to the release tool, which fails if another build took the version. It validates with `cargo metadata --locked` in place of `cargo xtask ci`, as [Validation and publication](#validation-and-publication) explains.
+2. The `release` job passes the build's version to the release tool, which fails if another build took the version. It skips the `Require successful CI` step, because the CI run that passed starts the build, as [Validation and publication](#validation-and-publication) explains.
 3. The build isn't signed, as [Verify a release](#verify-a-release) explains.
 
 A CI run can finish for a commit from before a change of `release.yml`, after that change merges. The commit's `rcr.toml` and `xtask` are then written for the earlier workflow, and can fail with the new one. `Check the tested commit` therefore compares that commit's `release.yml` with its own. When they differ, it reports the commit in a notice, and the commit gets no build. [xtask/tests/release_tool.rs](../xtask/tests/release_tool.rs) runs the step against an identical file and against different ones.

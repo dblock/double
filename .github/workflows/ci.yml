@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 # A new revision of a pull request cancels its previous run. Each push to main has a group of its own,
-# so every push finishes CI. The release workflow reuses a successful run of the exact commit.
+# so every push finishes CI. The release workflow requires a successful run of the exact commit.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

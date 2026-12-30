@@ -5,6 +5,9 @@ manifest = "crates/azure-double/Cargo.toml"
 # from. The release workflow gives the version, and no file is written with it.
 branch-updates = "none"
 tag-updates = "none"
+# The release workflow replaces this command with a check of the lockfile, because it requires a
+# successful CI run of the commit it publishes. A dry run only warns without one. The full suite runs
+# when the release tool runs outside that workflow.
 validation = [["cargo", "xtask", "ci"]]
 # The release tool writes the bill of materials, sbom.cdx.json, with the crate's dependencies and
 # the images, and adds the two files that the release-files job writes. It attaches the result to
