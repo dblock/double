@@ -1,0 +1,58 @@
+name: Approval Rehearsal
+on:
+  push:
+    branches: [dblock/approval-rehearsal]
+permissions: {}
+jobs:
+  read:
+    name: Read environments with the job token
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Read this repository's unprotected environment
+        run: gh api "repos/$GITHUB_REPOSITORY/environments/release"
+      - name: Read a protected environment of another public repository
+        run: gh api repos/cli/cli/environments/gh-acceptance-testing --jq '{can_admins_bypass, rules:[.protection_rules[]|{type,prevent_self_review,reviewers:(.reviewers|length)}]}'
+      - name: Read a missing environment
+        run: if gh api "repos/$GITHUB_REPOSITORY/environments/versioned-release"; then exit 1; else echo "refused, as expected"; fi
+  waits-not:
+    name: Approval that does not wait
+    runs-on: ubuntu-24.04
+    environment: ${{ github.event_name == 'workflow_dispatch' && 'versioned-release' || 'release' }}
+    permissions:
+      actions: read
+    steps:
+      - name: Skipped check
+        if: github.event_name == 'workflow_dispatch'
+        run: exit 1
+  after-pass:
+    name: Release after a passed approval
+    needs: waits-not
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo ran
+  refuses:
+    name: Approval against an unprotected environment
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    steps:
+      - name: Check that the environment requires a second person
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/environments/release" > "$RUNNER_TEMP/environment.json"
+          if ! jq --exit-status 'any(.protection_rules[]; .type == "required_reviewers"
+            and .prevent_self_review and (.reviewers | length > 0))' "$RUNNER_TEMP/environment.json"; then
+            echo "::error::The versioned-release environment must require a reviewer and prevent self-review."
+            exit 1
+          fi
+  after-refusal:
+    name: Release after a refused approval
+    needs: refuses
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "must not run"; exit 1
