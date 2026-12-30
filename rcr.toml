@@ -1,6 +1,8 @@
 destinations = ["github", "container"]
 changelog-format = "github-release-notes"
 manifest = "crates/azure-double/Cargo.toml"
+# Rehearsal: the release tool refuses other branches than the default one unless they are listed.
+branches = ["main", "dblock/release-environment-rehearsal"]
 # A release pushes only its tag, on the commit that the release files were built
 # from. The release workflow gives the version, and no file is written with it.
 branch-updates = "none"
