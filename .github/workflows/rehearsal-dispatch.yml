@@ -1,0 +1,23 @@
+name: Rehearsal Dispatch
+
+# Dispatches one versioned release as github-actions[bot], so that its approver isn't the account
+# that dispatched it. Run it again for another one.
+on:
+  push:
+    branches: [dblock/release-environment-rehearsal-dispatch]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: Dispatch as the Bot
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch a Versioned Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY"
+          --ref dblock/release-environment-rehearsal -f version=0.1.1 -f dry-run=false
