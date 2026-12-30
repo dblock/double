@@ -1,5 +1,5 @@
-//! Runs the release workflow's version selection and the release configuration's check of the
-//! released commit, with a stand-in for the release tool.
+//! Runs the release workflow's version selection and approval check, and the release
+//! configuration's check of the released commit, with stand-ins for the release tool and `gh`.
 #![cfg(unix)]
 
 #[path = "support/executable.rs"]
@@ -127,6 +127,140 @@ fn every_job_uses_the_selected_commit_and_version() {
         );
     }
     assert_eq!(jobs["release"]["with"]["version"].as_str(), version);
+}
+
+/// Evaluates a condition of the approval job for a run. It panics on a term it doesn't know, so a
+/// changed condition fails the test.
+fn holds(condition: &str, event: &str, dry_run: bool) -> bool {
+    condition.split(" && ").all(|term| match term {
+        "github.event_name == 'workflow_dispatch'" => event == "workflow_dispatch",
+        "!inputs.dry-run" => !dry_run,
+        _ => panic!("the test can't evaluate {term}"),
+    })
+}
+
+fn protection_step(approval: &Yaml) -> &Yaml {
+    approval["steps"]
+        .as_vec()
+        .expect("the job has steps")
+        .iter()
+        .find(|step| step["id"].as_str() == Some("protection"))
+        .expect("the job checks the environment")
+}
+
+#[test]
+fn only_a_versioned_release_waits_for_a_second_person() {
+    let jobs = jobs();
+    let release = &jobs["release"];
+    assert!(
+        release["needs"]
+            .as_vec()
+            .expect("the release job needs other jobs")
+            .iter()
+            .any(|job| job.as_str() == Some("approval")),
+        "the release job starts without the approval job"
+    );
+    // With a condition of its own, either job could run or skip whatever the approval says.
+    assert!(release["if"].is_badvalue());
+    let approval = &jobs["approval"];
+    assert!(approval["if"].is_badvalue());
+    // Either setting would let the release start after a failed check.
+    assert!(approval["continue-on-error"].is_badvalue());
+    assert!(protection_step(approval)["continue-on-error"].is_badvalue());
+    assert_eq!(approval["needs"].as_str(), Some("release-files"));
+
+    let (condition, protected, other) = approval["environment"]
+        .as_str()
+        .and_then(|expression| expression.strip_prefix("${{ "))
+        .and_then(|rest| rest.strip_suffix("' }}"))
+        .and_then(|rest| rest.split_once("' || '"))
+        .and_then(|(rest, other)| {
+            let (condition, protected) = rest.rsplit_once(" && '")?;
+            Some((condition, protected, other))
+        })
+        .expect("the environment depends on the run");
+    let check = protection_step(approval)["if"]
+        .as_str()
+        .expect("the check has a condition");
+    // A run from workflow_run has no dry-run input, and GitHub reads a missing input as false.
+    for (event, dry_run, waits) in [
+        ("workflow_dispatch", false, true),
+        ("workflow_dispatch", true, false),
+        ("workflow_run", false, false),
+    ] {
+        let environment = if holds(condition, event, dry_run) {
+            protected
+        } else {
+            other
+        };
+        let expected = if waits {
+            "versioned-release"
+        } else {
+            "release"
+        };
+        assert_eq!(environment, expected, "{event}, dry run: {dry_run}");
+        assert_eq!(holds(check, event, dry_run), waits, "{event}: {dry_run}");
+    }
+}
+
+/// Runs the approval job's check with `gh` printing `environment`, or failing without one.
+fn protection(name: &str, environment: Option<&str>) -> Output {
+    let jobs = jobs();
+    let scratch = Scratch::new("release-approval", name);
+    let bin = scratch.path("bin");
+    fs::create_dir_all(&bin).expect("the stand-in's directory");
+    if let Some(environment) = environment {
+        fs::write(scratch.path("reply"), environment).expect("the reply is written");
+    }
+    executable::write_executable(
+        &bin.join("gh"),
+        "#!/bin/sh\ntest \"$*\" = 'api repos/Azure/double/environments/versioned-release' && cat \"$RUNNER_TEMP/reply\"\n",
+    );
+    let check = protection_step(&jobs["approval"])["run"]
+        .as_str()
+        .expect("the step runs a script");
+    bash(
+        &scratch,
+        &format!("PATH=\"$STAND_IN:$PATH\"\n{check}"),
+        &[
+            ("STAND_IN", &bin.display().to_string()),
+            ("GITHUB_REPOSITORY", "Azure/double"),
+        ],
+    )
+}
+
+#[test]
+fn a_versioned_release_stops_unless_its_environment_requires_a_second_person() {
+    let reviewers = |bypass: bool, prevent: bool, people: &str| {
+        format!(
+            r#"{{"can_admins_bypass":{bypass},"protection_rules":[{{"type":"branch_policy"}},{{"type":"required_reviewers",
+            "prevent_self_review":{prevent},"reviewers":[{people}]}}]}}"#
+        )
+    };
+    let person = r#"{"type":"User"}"#;
+    let output = protection("protected", Some(&reviewers(false, true, person)));
+    assert!(output.status.success(), "{output:?}");
+
+    for (name, environment) in [
+        (
+            "unprotected",
+            r#"{"can_admins_bypass":false,"protection_rules":[]}"#.to_owned(),
+        ),
+        ("self-review", reviewers(false, false, person)),
+        ("nobody", reviewers(false, true, "")),
+        ("bypass", reviewers(true, true, person)),
+        (
+            "unknown-bypass",
+            reviewers(false, true, person).replace("can_admins_bypass", "other"),
+        ),
+    ] {
+        let output = protection(name, Some(&environment));
+        assert!(!output.status.success(), "{name}: {output:?}");
+        let message = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(message.contains("must require a reviewer"), "{message}");
+    }
+    let output = protection("unreadable", None);
+    assert!(!output.status.success(), "{output:?}");
 }
 
 #[test]

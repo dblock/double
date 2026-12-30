@@ -339,8 +339,35 @@ jobs:
             echo 'command=' >> "$GITHUB_OUTPUT"
           fi
 
+  # A versioned release waits here for a second person, after its files are built. A dry run and a
+  # next pre-release take the release job's own environment, so they don't wait. This job always
+  # runs, because skipping it would skip the release job.
+  approval:
+    name: Approve a versioned release
+    needs: release-files
+    runs-on: ubuntu-24.04
+    environment: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry-run && 'versioned-release' || 'release' }}
+    permissions:
+      actions: read
+    steps:
+      # GitHub creates a missing environment with no protection, and then the job doesn't wait.
+      # GitHub's API returns can_admins_bypass but doesn't document it. Without it, the check fails.
+      - name: Check that the environment requires a second person
+        id: protection
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry-run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/environments/versioned-release" > "$RUNNER_TEMP/environment.json"
+          if ! jq --exit-status '.can_admins_bypass == false and any(.protection_rules[];
+            .type == "required_reviewers" and .prevent_self_review and (.reviewers | length > 0))' \
+            "$RUNNER_TEMP/environment.json"; then
+            echo "::error::The versioned-release environment must require a reviewer, prevent self-review, and not let administrators bypass its rules."
+            exit 1
+          fi
+
   release:
-    needs: [source, release-files]
+    needs: [source, release-files, approval]
     permissions:
       actions: read
       contents: write
