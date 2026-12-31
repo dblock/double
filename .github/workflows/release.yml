@@ -27,8 +27,8 @@ jobs:
     if: >-
       github.event_name == 'workflow_run'
       || (github.event_name == 'workflow_dispatch'
-      && (github.repository == 'Azure/double' || inputs.dry-run)
-      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+      && github.repository == 'dblock/double'
+      && github.ref == 'refs/heads/dblock/release-gate-rehearsal')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -311,7 +311,7 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry-run }}
           TESTED: ${{ needs.source.outputs.tested }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          DEFAULT_BRANCH: dblock/release-gate-rehearsal
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
@@ -369,12 +369,9 @@ jobs:
     needs: [source, release-files]
     permissions:
       actions: read
+      # Rehearsal: the release tool's push check needs this even for a dry run. Nothing else can write.
       contents: write
-      # The first push creates the ghcr.io/azure/double package, and later pushes write to it.
-      packages: write
-      # The release tool signs the attestations, before it publishes anything.
-      attestations: write
-      id-token: write
+      packages: read
     uses: dblock/rust-crate-release/.github/workflows/release.yml@79bece372e7c300fda4e6504ef87f68599c96d4a # v0.9.1
     with:
       tool-ref: 79bece372e7c300fda4e6504ef87f68599c96d4a # v0.9.1
@@ -395,7 +392,8 @@ jobs:
       validate-command: '["cargo", "metadata", "--locked", "--format-version", "1"]'
       # The version that the files were built with. The release tool tags the tested commit with it.
       version: ${{ needs.source.outputs.version }}
-      dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+      # Rehearsal: always a dry run for the release tool, so no run publishes anything.
+      dry-run: true
       # Dispatched releases only. The provenance names the workflow run's commit, which for a next
       # pre-release is the newest one on main, not the tested one. A dry run signs nothing.
-      attestations: ${{ github.event_name == 'workflow_dispatch' && 'build-provenance sbom' || '' }}
+      attestations: ''
