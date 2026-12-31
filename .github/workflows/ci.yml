@@ -1,34 +1,27 @@
 name: CI
+run-name: "CI: ${{ github.event.head_commit.message }}"
 
+# Rehearsal: stands in for the CI workflow, with the result and the time that the commit's message gives.
 on:
-  pull_request:
   push:
-    branches:
-      - main
+    branches: [dblock/next-order-rehearsal]
 
-permissions:
-  contents: read
+permissions: {}
 
-# A new revision of a pull request cancels its previous run. Each push to main has a group of its own,
-# so every push finishes CI. The release workflow reuses a successful run of the exact commit.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Each file holds one group of jobs. They are called from here, not triggered on their own, so that one
-  # CI run succeeds only when every job passes. The release workflow relies on that.
-  xtask:
-    uses: ./.github/workflows/ci-xtask.yml
-  release-artifacts:
-    uses: ./.github/workflows/ci-release-artifacts.yml
-  runtime:
-    uses: ./.github/workflows/ci-runtime.yml
-  acceptance:
-    uses: ./.github/workflows/ci-acceptance.yml
-  portal:
-    uses: ./.github/workflows/ci-portal.yml
-  trust-store:
-    uses: ./.github/workflows/ci-trust-store.yml
-  github-action:
-    uses: ./.github/workflows/ci-github-action.yml
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          case $MESSAGE in
+            *"CI is slow"*) sleep 240 ;;
+          esac
+          case $MESSAGE in
+            *"CI fails"*) exit 1 ;;
+          esac

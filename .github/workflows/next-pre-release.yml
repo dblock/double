@@ -1,27 +1,45 @@
 name: Next pre-release
-run-name: Next pre-release of ${{ github.event.workflow_run.head_sha }}
+run-name: "Next pre-release: ${{ github.event.head_commit.message }}"
 
-# A push to main whose CI run passes starts a build of the next pre-release channel.
-# GitHub runs this trigger from the workflow file on the default branch.
+# Rehearsal: GitHub runs workflow_run only from the default branch. So a push starts this workflow, and
+# the first job waits for the push's CI run and gives the event's fields that the other jobs read.
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [main]
+  push:
+    branches: [dblock/next-order-rehearsal]
 
 permissions: {}
 
 jobs:
+  event:
+    name: Wait for the push's CI run
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    outputs:
+      conclusion: ${{ steps.wait.outputs.conclusion }}
+      head_sha: ${{ steps.wait.outputs.head_sha }}
+      run_number: ${{ steps.wait.outputs.run_number }}
+    steps:
+      - id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 120); do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push" --jq '.workflow_runs[0] // {}')
+            if [ "$(jq -r .status <<< "$run")" = completed ]; then
+              jq -r '"conclusion=\(.conclusion)", "head_sha=\(.head_sha)", "run_number=\(.run_number)"' <<< "$run" | tee -a "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
+
   check:
     name: Check the tested commit
     # A build starts only from a successful CI run of a push to the default branch of this
     # repository, never of a fork.
-    if: >-
-      github.repository == 'Azure/double'
-      && github.event.workflow_run.conclusion == 'success'
-      && github.event.workflow_run.event == 'push'
-      && github.event.workflow_run.head_repository.full_name == github.repository
-      && github.event.workflow_run.head_branch == github.event.repository.default_branch
+    needs: event
+    if: github.repository == 'dblock/double' && needs.event.outputs.conclusion == 'success'
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -41,7 +59,7 @@ jobs:
       - name: Compare the release workflows
         id: compare
         env:
-          TESTED: ${{ github.event.workflow_run.head_sha }}
+          TESTED: ${{ needs.event.outputs.head_sha }}
         run: |
           git fetch --quiet --no-tags --depth 1 origin "$TESTED"
           if git diff --quiet "$TESTED" HEAD -- .github/workflows/release.yml; then
@@ -57,9 +75,9 @@ jobs:
         id: newest
         if: steps.compare.outputs.builds == 'true'
         env:
-          TESTED: ${{ github.event.workflow_run.head_sha }}
-          RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TESTED: ${{ needs.event.outputs.head_sha }}
+          RUN_NUMBER: ${{ needs.event.outputs.run_number }}
+          DEFAULT_BRANCH: dblock/next-order-rehearsal
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
@@ -93,12 +111,6 @@ jobs:
     concurrency:
       group: ${{ needs.check.outputs.builds == 'true' && 'Release-next' || github.run_id }}
       cancel-in-progress: false
-    # The most that any job of release.yml needs. Each of its jobs takes only its own part. GitHub
-    # rejects the call without the last two, but a next pre-release signs nothing.
     permissions:
-      actions: read
-      contents: write
-      packages: write
-      attestations: write
-      id-token: write
+      contents: read
     uses: ./.github/workflows/release.yml
